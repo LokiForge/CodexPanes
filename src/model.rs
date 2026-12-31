@@ -140,7 +140,8 @@ impl State {
         ui.set_p(crate::Palette {
             bg: color(p.bg),
             ink: color(p.ink),
-            text: color(p.text),
+            accent: color(p.accent),
+            on_accent: color(p.on_accent),
             sub: color(p.sub),
             muted: color(p.muted),
             field: color(p.field),

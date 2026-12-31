@@ -97,7 +97,7 @@ export component Panel inherits Window {
                         border-radius:7px; background:all-click.pressed ? root.p.selected:transparent;
                         all-text := Text {
                             x:root.tight?3px:8px; width:self.preferred-width;
-                            text:"全部"; color:all-click.has-hover?root.p.ink:root.p.text; font-weight:600;
+                            text:"全部"; color:root.p.ink; font-weight:600;
                             font-size:root.tight?min(14px,14px*root.s):14px*root.s; vertical-alignment:center;
                         }
                         count := Text {
@@ -123,12 +123,13 @@ export component Panel inherits Window {
                         visible:root.searching; x:all.visible?all.x + all.width + 5px:6px;
                         width:max(0px,parent.width - self.x - 7px); height:32px; y:(parent.height - self.height)/2;
                         background:root.p.field;border-radius:8px;
-                        border-width:1px;border-color:edit.has-focus?root.p.soft:root.p.line;
+                        border-width:1px;border-color:edit.has-focus?root.p.accent:root.p.line;
                         Icon { x:9px;y:9px;width:14px;height:14px;kind:"search";ink:root.p.muted; }
                         if edit.text=="":Text { x:29px;width:max(0px,parent.width - 60px);text:"搜索会话或项目";font-size:12px;color:root.p.muted;vertical-alignment:center;overflow:elide; }
                         edit := TextInput {
                             x:29px;width:max(0px,parent.width - 60px);height:parent.height;
                             font-size:13px; color:root.p.ink; single-line:true;vertical-alignment:center;
+                            selection-background-color:root.p.accent;selection-foreground-color:root.p.on-accent;
                             edited=>{root.action("search",self.text);}
                             accepted=>{root.action("first","");}
                         }
@@ -219,11 +220,11 @@ export component Panel inherits Window {
                     if root.needs-access:Action {p:root.p;height:31px;background:root.p.field;caption:"设置辅助功能权限";label:self.caption;triggered=>{root.action("access","");}}
                     Rectangle {
                         height:35px;
-                        Text {x:0;width:parent.width - 40px;text:"跟随 ChatGPT 启动";font-size:13px;vertical-alignment:center;color:root.p.text;}
+                        Text {x:0;width:parent.width - 40px;text:"跟随 ChatGPT 启动";font-size:13px;vertical-alignment:center;color:root.p.ink;}
                         Rectangle {
                             x:parent.width - 35px;y:7px;width:35px;height:21px;border-radius:11px;
-                            background:root.follow-enabled?#2563eb:root.p.soft;
-                            Rectangle {x:root.follow-enabled?17px:3px;y:3px;width:15px;height:15px;border-radius:8px;background:#fff;}
+                            background:root.follow-enabled?root.p.accent:root.p.soft;
+                            Rectangle {x:root.follow-enabled?17px:3px;y:3px;width:15px;height:15px;border-radius:8px;background:root.follow-enabled?root.p.on-accent:root.p.ink;}
                         }
                         TouchArea {mouse-cursor:pointer;accessible-role:checkbox;accessible-label:"跟随 ChatGPT 启动";accessible-checked:root.follow-enabled;clicked=>{root.action("follow","");}}
                     }
@@ -272,9 +273,9 @@ export component Panel inherits Window {
         }
         if root.compact: Rectangle {
             x:-11px;width:parent.width + 11px;height:parent.height;
-            border-radius:11px;background:tab.pressed?#1d4ed8:tab.has-hover?#3274f7:#2563eb;
-            Icon {x:11px + (root.width - 21px)/2;y:9px;width:21px;height:21px;ink:#fff;kind:"edge";}
-            Text {x:11px;width:root.width;y:32px;height:18px;text:"分栏";font-size:12px;font-weight:600;color:#fff;horizontal-alignment:center;vertical-alignment:center;}
+            border-radius:11px;background:tab.pressed?root.p.accent.darker(12%):tab.has-hover?root.p.accent.brighter(8%):root.p.accent;
+            Icon {x:11px + (root.width - 21px)/2;y:9px;width:21px;height:21px;ink:root.p.on-accent;kind:"edge";}
+            Text {x:11px;width:root.width;y:32px;height:18px;text:"分栏";font-size:12px;font-weight:600;color:root.p.on-accent;horizontal-alignment:center;vertical-alignment:center;}
             tab := TouchArea {mouse-cursor:pointer;accessible-role:button;accessible-label:"展开分栏";clicked=>{root.action("expand","");}}
         }
     }

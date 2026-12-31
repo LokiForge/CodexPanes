@@ -15,14 +15,14 @@
 | 平台 | 发布文件 | 怎么打开 |
 | --- | --- | --- |
 | Windows 10 / 11 x64 | [CodexPanes.exe](https://github.com/LokiForge/CodexPanes/releases/latest/download/CodexPanes.exe) | 将 EXE 放到固定目录后双击，无需安装 .NET、Rust 或 WebView2 |
-| macOS 13+，Apple Silicon | [CodexPanes-macOS-arm64.zip](https://github.com/LokiForge/CodexPanes/releases/latest/download/CodexPanes-macOS-arm64.zip) | 解压并将 CodexPanes.app 拖入「应用程序」 |
+| macOS 13+，Apple Silicon | [GitHub Actions 中的 macOS-arm64](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml) | 登录 GitHub，选择构建成功的版本，在 Artifacts 下下载并解压，将 CodexPanes.app 拖入「应用程序」 |
 
 分栏与 ChatGPT 或 Codex 桌面端可以按任意顺序打开。分栏贴靠主窗口左侧，保留原生对话、顶部导航和底部账号入口。点击托盘或菜单栏的分栏图标可唤回窗口。平台间不会传输会话或设置。
 
 - 按分区或项目筛选，点击「全部」返回完整列表。标题下方显示项目名和本地活动时间。点击会话会请求原生客户端打开对应聊天。
 - 用分区左侧箭头折叠，右键分区名可以换颜色。鼠标悬停在某个项目上，点击书写图标即可在那个目录新建会话。
 - 侧栏宽度和字号自动跟随桌面端。宽度不足时，点文件夹按钮选择项目，选择后切回会话。拖动分隔线调整比例，双击恢复自动比例。
-- 点击减号收起，点击左侧边缘中央的蓝色「分栏」按钮展开。窗口过小时只保留入口，空间恢复后自动恢复展开。手动收起时保持收起。
+- 点击减号收起，点击左侧边缘中央的「分栏」按钮展开。窗口过小时只保留入口，空间恢复后自动恢复展开。手动收起时保持收起。
 - 打开会话时分栏保持展开。点击齿轮可以设置跟随启动、排序、刷新、恢复比例或退出分栏。
 
 ## 跟随 ChatGPT 启动
@@ -30,7 +30,7 @@
 首次运行时，在分栏齿轮中开启「跟随 ChatGPT 启动」。以后登录系统时，分栏会在 Windows 托盘或 Mac 菜单栏等待。打开或还原 ChatGPT 后分栏会自动显示。关闭或最小化 ChatGPT 时分栏隐藏，保留后台进程。主动退出分栏后，若想在本次登录中恢复，请重新打开分栏程序。
 
 - Windows 只添加当前用户的登录启动项，记录当前 EXE 的完整位置。更新时先退出分栏，再用新版覆盖原文件。移动或删除程序前请先关闭跟随启动。
-- Windows 会将分栏放在 ChatGPT 窗口正上方，其他前台应用仍可遮住它。原生侧栏已收起或空间不足时，请尝试展开原生侧栏，或点击蓝色入口。
+- Windows 会将分栏放在 ChatGPT 窗口正上方，其他前台应用仍可遮住它。原生侧栏已收起或空间不足时，请尝试展开原生侧栏，或点击「分栏」入口。
 - macOS 使用系统登录项，可能需要在「系统设置 → 通用 → 登录项」中允许。切换到其他应用时分栏隐藏，返回 ChatGPT 后恢复。
 
 | 操作 | Windows | macOS |
@@ -40,6 +40,12 @@
 | 在选中项目中新建 | Ctrl+N | ⌘N |
 | 收起 | Ctrl+M | ⌘M |
 | 返回或关闭搜索、颜色面板、设置 | Esc | Esc |
+
+## 跟随外观
+
+分栏直接使用本机 Codex 的 `config.toml` 中保存的背景、前景和强调色。深色和浅色分别使用 `desktop.appearanceDarkChromeTheme` 和 `desktop.appearanceLightChromeTheme` 下的 `surface`、`ink` 和 `accent`。颜色模式由 `desktop.appearanceTheme` 决定。选择跟随系统时，分栏按系统的浅色或深色模式切换。
+
+分栏显示时约每秒检查一次配置变化。背景和主要文字直接使用原色，强调色用于选中会话、搜索框焦点、开关和展开按钮。项目分区保留各自的配色。分栏不从屏幕取色，原生侧栏的透明或叠色效果可能造成视觉差异。
 
 ## 数据与兼容性
 
@@ -51,7 +57,7 @@ Windows 包未使用商业代码签名。Mac 包使用临时签名，未经 Appl
 
 ## 构建
 
-需要 Rust 1.95 或更高版本和系统对应的本地编译工具。使用仓库中的 Cargo.lock。Win64 发行构建使用 MSVC 和静态 CRT，SQLite 编译进程序。
+需要 Rust 1.95 或更高版本和系统对应的本地编译工具。使用仓库中的 Cargo.lock。GitHub Actions 的 Win64 构建使用 MSVC 和静态 CRT，SQLite 编译进程序。
 
 **Windows** · 安装 Rust MSVC x64 和 Visual Studio C++ 构建工具。在项目根目录执行以下命令。
 

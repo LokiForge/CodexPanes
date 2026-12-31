@@ -42,6 +42,7 @@ fn luma(rgb: u32) -> f64 {
 struct Chrome {
     surface: Option<u32>,
     ink: Option<u32>,
+    accent: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,7 +59,8 @@ pub struct Palette {
     pub dark: bool,
     pub bg: u32,
     pub ink: u32,
-    pub text: u32,
+    pub accent: u32,
+    pub on_accent: u32,
     pub sub: u32,
     pub muted: u32,
     pub line: u32,
@@ -132,7 +134,7 @@ impl Theme {
 
     // A bounded line reader for the plain scalar keys written by Codex Desktop.
     // Avoid retaining, deserializing or logging the rest of the configuration.
-    fn parse(mut reader: impl BufRead) -> io::Result<Self> {
+    pub(crate) fn parse(mut reader: impl BufRead) -> io::Result<Self> {
         let mut theme = Self::default();
         let mut section = String::new();
         let mut line = String::new();
@@ -213,6 +215,7 @@ impl Theme {
             match attr {
                 "surface" | "background" => chrome.surface = rgb,
                 "ink" => chrome.ink = rgb,
+                "accent" => chrome.accent = rgb,
                 _ => {}
             }
         }
@@ -226,22 +229,26 @@ impl Theme {
     pub fn palette(&self, system_dark: bool) -> Palette {
         let dark = self.dark_mode.unwrap_or(system_dark);
         let chrome = if dark { &self.dark } else { &self.light };
-        let bg = match chrome.surface {
-            Some(rgb) => blend(rgb, 0, if dark { 0.06 } else { 0.023 }),
-            None if !dark => blend(0xffffff, 0, 0.023),
-            None if cfg!(target_os = "macos") => 0x202020,
-            None => 0x101010,
-        };
-        let mut ink = chrome.ink.unwrap_or(if dark { 0xfcfcfc } else { 0x111111 });
-        if (luma(ink) - luma(bg)).abs() < 100.0 {
-            ink = if luma(bg) > 128.0 { 0x111111 } else { 0xfcfcfc };
-        }
+        // Appearance supplies final sRGB values. Only derive secondary shades;
+        // never darken a configured background or tint the primary text.
+        let bg = chrome
+            .surface
+            .unwrap_or(if dark { 0x181818 } else { 0xffffff });
+        let ink = chrome
+            .ink
+            .unwrap_or(if luma(bg) > 128. { 0x1a1c1f } else { 0xffffff });
+        let accent = chrome.accent.unwrap_or(0x339cff);
         let tint = |amount| blend(bg, ink, amount);
         Palette {
             dark,
             bg,
             ink,
-            text: tint(0.80),
+            accent,
+            on_accent: if luma(accent) > 145. {
+                0x101010
+            } else {
+                0xffffff
+            },
             sub: tint(0.78),
             muted: tint(0.59),
             line: tint(0.095),
@@ -276,18 +283,12 @@ mod tests {
         let theme = Theme::default();
         assert_eq!(theme.scale(), 1.0);
         assert!(!theme.palette(false).dark);
-        assert_eq!(theme.palette(false).bg, 0xf9f9f9);
+        assert_eq!(theme.palette(false).bg, 0xffffff);
         let p = theme.palette(true);
         assert!(p.dark);
-        assert_eq!(
-            p.bg,
-            if cfg!(target_os = "macos") {
-                0x202020
-            } else {
-                0x101010
-            }
-        );
-        assert_eq!(p.ink, 0xfcfcfc);
+        assert_eq!(p.bg, 0x181818);
+        assert_eq!(p.ink, 0xffffff);
+        assert_eq!(p.accent, 0x339cff);
         assert_eq!(p.selected, blend(p.bg, p.ink, 0.08));
         assert_eq!(p.soft, blend(p.bg, p.ink, 0.25));
     }
@@ -308,22 +309,45 @@ mod tests {
         assert_eq!(theme.scale(), 1.25);
         let p = theme.palette(false);
         assert!(p.dark);
-        assert_eq!(p.bg, 0x1e2d3c);
+        assert_eq!(p.bg, 0x203040);
         assert_eq!(p.ink, 0xf1ecab);
-        assert_eq!(p.text, blend(p.bg, p.ink, 0.80));
     }
 
     #[test]
-    fn dotted_keys_font_limits_and_contrast() {
+    fn dotted_keys_font_limits_and_ink() {
         let config = b"desktop.sansFontSize=45\ndesktop.appearanceTheme='light'\n\
-                       desktop.appearanceLightChromeTheme.ink='#eeeeee'";
+                       desktop.appearanceLightChromeTheme.ink='#232323'";
         let theme = Theme::parse(&config[..]).unwrap();
         assert_eq!(theme.scale(), 22.0 / 14.0);
         let p = theme.palette(true);
         assert!(!p.dark);
-        assert_eq!(p.ink, 0x111111);
+        assert_eq!(p.ink, 0x232323);
         let small = Theme::parse(&b"[desktop]\nsansFontSize=2"[..]).unwrap();
         assert_eq!(small.scale(), 11.0 / 14.0);
+    }
+
+    #[test]
+    fn system_mode_uses_independent_light_and_dark_colors() {
+        let cfg = r##"
+            [desktop]
+            appearanceTheme = "system"
+            [desktop.appearanceDarkChromeTheme]
+            accent = "#0169CC"
+            ink = "#FCFCFC"
+            surface = "#111111"
+            [desktop.appearanceDarkChromeTheme.semanticColors]
+            accent = "#AAAAAA"
+            [desktop.appearanceLightChromeTheme]
+            surface = '#f4f7fb'
+            ink = '#222629'
+            accent = '#fac725'
+        "##;
+        let theme = Theme::parse(cfg.as_bytes()).unwrap();
+        let d = theme.palette(true);
+        let l = theme.palette(false);
+        assert_eq!((d.bg, d.ink, d.accent), (0x111111, 0xfcfcfc, 0x0169cc));
+        assert_eq!((l.bg, l.ink, l.accent), (0xf4f7fb, 0x222629, 0xfac725));
+        assert_ne!(l.on_accent, d.on_accent);
     }
 
     #[test]

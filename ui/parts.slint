@@ -1,5 +1,6 @@
 export struct Palette {
-    bg: color, ink: color, text: color, sub: color, muted: color,
+    bg: color, ink: color, sub: color, muted: color,
+    accent: color, on-accent: color,
     field: color, line: color, hover: color, selected: color, soft: color,
     scale: float, dark: bool,
 }
@@ -56,7 +57,7 @@ export component Action inherits Rectangle {
         kind:root.kind; ink:touch.has-hover?root.p.ink:root.p.sub;
     }
     if root.caption != "": Text {
-        text:root.caption; color:root.p.text; font-size:13px;
+        text:root.caption; color:root.p.ink; font-size:13px;
         horizontal-alignment:center; vertical-alignment:center;
     }
     touch := TouchArea { mouse-cursor: pointer; clicked=>{ root.triggered(); } }

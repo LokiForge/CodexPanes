@@ -54,7 +54,7 @@ export component ProjectRow inherits Rectangle {
                 x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - (root.tight && !body.hot ? 6px : 27px));
                 font-size:(root.tight?13px:14px)*root.s; font-weight:root.item.selected?600:400;
                 text:root.item.label; wrap:word-wrap; overflow:elide; vertical-alignment:center;
-                color:root.item.selected?root.p.ink:root.p.text;
+                color:root.p.ink;
             }
             if !root.tight && (!body.hot || root.item.key==""): Text {
                 x:parent.width - 28px; width:21px; horizontal-alignment:right; vertical-alignment:center;
@@ -92,9 +92,13 @@ export component ChatRow inherits Rectangle {
     Rectangle {
         x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
         border-radius:8px; background:root.selected?root.p.selected:touch.has-hover?root.p.hover:transparent;
+        if root.selected: Rectangle {
+            x:0; y:(parent.height - self.height)/2; width:3px; height:32px*root.s;
+            border-radius:2px; background:root.p.accent;
+        }
         Text {
             x:12px; y:10px*root.s; height:21px*root.s; width:parent.width - 24px;
-            vertical-alignment:center; overflow:elide; text:root.item.title; color:root.selected?root.p.ink:root.p.text;
+            vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
         Icon {
