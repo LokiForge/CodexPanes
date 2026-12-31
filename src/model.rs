@@ -35,7 +35,7 @@ impl Filter {
 
     fn title<'a>(&self, projects: &'a [Project]) -> &'a str {
         match self {
-            Self::All => None,
+            Self::All => return "全部",
             Self::Section(id) => projects
                 .iter()
                 .find(|p| &p.section_id == id)

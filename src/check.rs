@@ -249,7 +249,7 @@ fn exercise(output: &Path) -> Check {
         ui.get_total() == 24
             && ui.get_sessions().row_count() == 24
             && !ui.get_filtered()
-            && ui.get_filter_title() == "会话",
+            && ui.get_filter_title() == "全部",
         "initial chat title and count",
     )?;
     let folders = ui.get_folders();
@@ -392,7 +392,7 @@ fn exercise(output: &Path) -> Check {
     )?;
     click(&window, 76., 26.);
     require(
-        ui.get_filter_title() == "会话" && ui.get_sessions().row_count() == 24,
+        ui.get_filter_title() == "全部" && ui.get_sessions().row_count() == 24,
         "fixed All button restores all chats",
     )?;
     click(&window, 78., 178.);
@@ -449,7 +449,7 @@ fn exercise(output: &Path) -> Check {
     require(
         !ui.get_searching()
             && ui.get_query().is_empty()
-            && ui.get_filter_title() == "会话"
+            && ui.get_filter_title() == "全部"
             && ui.get_sessions().row_count() == 24,
         "All clears search and project scope together",
     )?;
@@ -492,7 +492,7 @@ fn exercise(output: &Path) -> Check {
     require(
         ui.get_folders().row_count() == 14
             && ui.get_sessions().row_count() == 24
-            && ui.get_filter_title() == "会话",
+            && ui.get_filter_title() == "全部",
         "restore all",
     )?;
 
@@ -604,7 +604,7 @@ fn exercise(output: &Path) -> Check {
     click(&window, 70., 26.);
     require(
         !ui.get_showing_projects()
-            && ui.get_filter_title() == "会话"
+            && ui.get_filter_title() == "全部"
             && ui.get_sessions().row_count() == 24,
         "narrow All button restores the conversation list",
     )?;
@@ -640,7 +640,7 @@ fn exercise(output: &Path) -> Check {
         controller.state.apply_catalog(Catalog::default());
         controller.state.draw(&ui);
         require(
-            !ui.get_filtered() && ui.get_filter_title() == "会话",
+            !ui.get_filtered() && ui.get_filter_title() == "全部",
             "removed project filter",
         )?;
         controller.state.apply_catalog(original);
