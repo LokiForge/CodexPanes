@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-panes",
+  "version": "1.1.9",
+  "description": "在 Windows 和 Apple 芯片 Mac 上分栏浏览本机 Codex 项目和会话。"
+}

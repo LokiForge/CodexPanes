@@ -1,0 +1,55 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS · Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the catalog and build the arm64 app
+        run: bash macOS/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macOS-arm64
+          path: dist/CodexPanes-macOS-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+  windows:
+    name: Windows · .NET 8
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - name: Package and test on synthetic data
+        shell: pwsh
+        run: |
+          $sdk = (dotnet --list-sdks | Where-Object { $_ -match '^8\.0\.' } | Select-Object -Last 1).Split(' ')[0]
+          @{ sdk = @{ version = $sdk } } | ConvertTo-Json | Set-Content global.json
+          ./Build.ps1
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty-home'
+          $qa = Join-Path $env:RUNNER_TEMP 'panes-checks'
+          $child = Start-Process -FilePath './Delivery/plugins/codex-panes/bin/CodexPanes.exe' -ArgumentList @('--check', $qa) -WindowStyle Hidden -Wait -PassThru
+          Get-Content -LiteralPath "$qa/check.txt"
+          if ($child.ExitCode) { exit $child.ExitCode }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows
+          path: CodexPanes-Windows.zip
+          if-no-files-found: error
+          compression-level: 0

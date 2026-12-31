@@ -1,0 +1,17 @@
+bin/
+obj/
+Delivery/
+dist/
+*.user
+*.zip
+.DS_Store
+*.dSYM/
+*.app/
+*.db*
+*.sqlite*
+*.jsonl
+layout.json*
+.vs/
+.idea/
+*.png
+!docs/*.png

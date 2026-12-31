@@ -1,0 +1,20 @@
+{
+  "name": "codex-panes-local",
+  "interface": {
+    "displayName": "Codex Panes 本地插件"
+  },
+  "plugins": [
+    {
+      "name": "codex-panes",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-panes"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
