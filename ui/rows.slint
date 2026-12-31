@@ -9,7 +9,7 @@ export component ProjectRow inherits Rectangle {
     private property <float> s: p.scale;
     private property <length> indent: item.grouped ? (tight ? 18px : 24px) * s : 0px;
     private property <color> title-color: item.accent;
-    height: item.section ? (item.folded ? 43px : 38px) * s : max(35px * s, min(53px * s, title.preferred-height + 12px * s));
+    height: item.section ? (item.folded ? 43px : 38px) * s : max(35px * s, min(53px * s, measure.preferred-height + 12px * s));
     if root.item.section : section := Rectangle {
         x: 7px; width: parent.width - 14px; height: 36px * root.s;
         border-radius: 8px;
@@ -25,7 +25,7 @@ export component ProjectRow inherits Rectangle {
             font-size:(root.tight?13px:14px) * root.s; font-weight:600; color:root.title-color;
         }
         if !root.tight: Text {
-            x:parent.width - 30px; width:21px; text:root.item.count; horizontal-alignment:right; vertical-alignment:center;
+            x:parent.width - 35px; width:26px; text:"\{root.item.project-count}"; horizontal-alignment:right; vertical-alignment:center;
             font-size:max(10px,12px*root.s); color:root.title-color;
         }
         collapse := TouchArea {
@@ -50,15 +50,16 @@ export component ProjectRow inherits Rectangle {
             background:hot?root.p.hover:transparent;
             property <bool> hot: click-area.has-hover || edit-area.has-hover;
             if !root.item.grouped:Icon {x:6px; y:(parent.height - self.height)/2; width:16px; height:16px; kind:"bubble";ink:root.p.muted;}
+            // The hover button may shorten the label, but never move the rows below it.
+            measure := Text {
+                visible:false; width:max(0px,parent.width - title.x - 6px);
+                text:root.item.label; wrap:word-wrap; font-size:title.font-size;
+            }
             title := Text {
-                x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - (root.tight && !body.hot ? 6px : 27px));
+                x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - (body.hot && root.item.key!="" ? 27px : 6px));
                 font-size:(root.tight?13px:14px)*root.s; font-weight:400;
                 text:root.item.label; wrap:word-wrap; overflow:elide; vertical-alignment:center;
                 color:root.p.ink;
-            }
-            if !root.tight && (!body.hot || root.item.key==""): Text {
-                x:parent.width - 28px; width:21px; horizontal-alignment:right; vertical-alignment:center;
-                font-size:max(10px,12px*root.s); text:root.item.count; color:root.p.muted;
             }
             click-area := TouchArea {
                 mouse-cursor:pointer; accessible-role:button; accessible-label:root.item.label;
@@ -106,7 +107,9 @@ export component ChatRow inherits Rectangle {
     in property <Chat> item;
     in property <bool> selected;
     in property <bool> animate-running;
+    in property <bool> archiving;
     callback open();
+    callback archive();
     property <float> s:p.scale;
     property <length> day-height:item.day==""?0px:29px*s;
     private property <length> ring-size:clamp(15px*s,14px,16px);
@@ -115,21 +118,23 @@ export component ChatRow inherits Rectangle {
         x:18px; y:0; height:root.day-height; width:parent.width - 26px; vertical-alignment:center;
         text:root.item.day; color:root.p.muted; font-size:max(10px,12px*root.s);
     }
-    Rectangle {
+    row := Rectangle {
         x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
-        border-radius:8px; background:root.selected?root.p.selected:touch.has-hover?root.p.hover:transparent;
+        property <bool> busy:root.item.running || root.archiving;
+        property <bool> hot:touch.has-hover || archive-area.has-hover;
+        border-radius:8px; background:root.selected?root.p.selected:hot?root.p.hover:transparent;
         if root.selected: Rectangle {
             x:0; y:(parent.height - self.height)/2; width:3px; height:32px*root.s;
             border-radius:2px; background:root.p.accent;
         }
         summary := Text {
             x:12px; y:10px*root.s; height:21px*root.s;
-            width:max(0px,parent.width - 24px - (root.item.running ? root.ring-size + 7px : 0px));
+            width:max(0px,parent.width - 24px - (row.busy ? root.ring-size + 7px : row.hot ? archive-area.width : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
-        if root.item.running && root.animate-running: RunningArc {
-            width:root.ring-size; height:self.width; ink:root.p.accent;
+        if row.busy && root.animate-running: RunningArc {
+            width:root.ring-size; height:self.width; ink:root.archiving ? root.p.sub : root.p.accent;
             x:parent.width - self.width - 12px;
             y:summary.y + (summary.height - self.height)/2;
         }
@@ -148,10 +153,33 @@ export component ChatRow inherits Rectangle {
             color:root.p.muted;
         }
         touch := TouchArea {
+            enabled:!root.archiving;
             mouse-cursor:pointer; accessible-role:button;
             accessible-label:root.item.title+" "+root.item.project+" "+root.item.clock;
-            accessible-description:root.item.running?"会话运行中":"";
-            clicked=>{root.open();}
+            accessible-description:root.archiving?"正在归档会话":root.item.running?"会话运行中":"";
+            clicked=>{if !root.archiving {root.open();}}
+        }
+        // Keep the hit target above the row even when entering from the right.
+        // Only the glyph depends on hover, so the first click never falls through.
+        archive-area := TouchArea {
+            visible:!row.busy; enabled:!row.busy;
+            width:clamp(26px*root.s,22px,30px); height:self.width;
+            x:parent.width - self.width - 6px;
+            y:summary.y + (summary.height - self.height)/2;
+            mouse-cursor:pointer; accessible-role:button;
+            accessible-label:"归档会话「"+root.item.title+"」";
+            accessible-action-default=>{if !row.busy {root.archive();}}
+            clicked=>{if !row.busy {root.archive();}}
+            if row.hot: Rectangle {
+                border-radius:6px;
+                background:archive-area.pressed ? root.p.ink.with-alpha(0.16)
+                    : archive-area.has-hover ? root.p.ink.with-alpha(0.09) : transparent;
+                Icon {
+                    x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+                    width:clamp(16px*root.s,14px,18px); height:self.width;
+                    kind:"archive"; ink:archive-area.has-hover ? root.p.ink : root.p.sub;
+                }
+            }
         }
     }
 }

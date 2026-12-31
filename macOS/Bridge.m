@@ -5,13 +5,20 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Security/Security.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <mach-o/fat.h>
+#include <mach-o/loader.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct {
     int32_t x, y;
@@ -66,6 +73,55 @@ static NSRunningApplication *CPFindClient(void) {
         if (!fallback || fallback.hidden) fallback = app;
     }
     return fallback;
+}
+
+// Code Signing Services may describe the nested tool by its bundle URL.
+// In both forms the signature must name the exact executable we'll return.
+static BOOL CPToolPathMatches(SecStaticCodeRef code, NSURL *cli, NSURL *inner) {
+    CFURLRef location = NULL;
+    if (SecCodeCopyPath(code, kSecCSDefaultFlags, &location) != errSecSuccess) return NO;
+    NSURL *path = CFBridgingRelease(location);
+    if (![path.path isEqualToString:cli.path] && !(inner && [path.path isEqualToString:inner.path])) return NO;
+    CFDictionaryRef info = NULL;
+    if (SecCodeCopySigningInformation(code, kSecCSDefaultFlags, &info) != errSecSuccess) return NO;
+    NSDictionary *signing = CFBridgingRelease(info);
+    NSURL *executable = signing[(__bridge NSString *)kSecCodeInfoMainExecutable];
+    return [executable isKindOfClass:NSURL.class] && executable.isFileURL &&
+           [executable.path isEqualToString:cli.path];
+}
+
+// Bundle metadata and URL handler registration alone are not evidence of
+// identity. Validate both the live process and the bundled CLI against
+// OpenAI's Developer ID, and require the signed paths to match our candidate.
+// https://help.openai.com/en/articles/20001159
+static BOOL CPTrustedCLI(pid_t pid, NSURL *root, NSURL *cli, NSURL *inner) {
+    SecRequirementRef requirement = NULL;
+    SecCodeRef running = NULL;
+    SecStaticCodeRef bundle = NULL, tool = NULL;
+    CFURLRef bundleURL = NULL;
+    NSDictionary *identity = @{(__bridge NSString *)kSecGuestAttributePid: @(pid)};
+    CFStringRef signing = CFSTR("anchor apple generic "
+        "and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
+        "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists "
+        "and certificate leaf[subject.OU] = \"2DC432GLL2\"");
+    const SecCSFlags flags = kSecCSDefaultFlags;
+    BOOL trusted =
+        SecRequirementCreateWithString(signing, flags, &requirement) == errSecSuccess &&
+        SecCodeCopyGuestWithAttributes(NULL, (__bridge CFDictionaryRef)identity, flags, &running) == errSecSuccess &&
+        SecCodeCheckValidity(running, flags, requirement) == errSecSuccess &&
+        SecCodeCopyStaticCode(running, flags, &bundle) == errSecSuccess &&
+        SecCodeCopyPath(bundle, flags, &bundleURL) == errSecSuccess &&
+        [((__bridge NSURL *)bundleURL).URLByResolvingSymlinksInPath.path isEqualToString:root.path] &&
+        SecStaticCodeCreateWithPath((__bridge CFURLRef)cli, flags, &tool) == errSecSuccess &&
+        SecStaticCodeCheckValidity(tool, kSecCSCheckAllArchitectures | kSecCSStrictValidate,
+                                   requirement) == errSecSuccess &&
+        CPToolPathMatches(tool, cli, inner);
+    if (bundleURL) CFRelease(bundleURL);
+    if (tool) CFRelease(tool);
+    if (bundle) CFRelease(bundle);
+    if (running) CFRelease(running);
+    if (requirement) CFRelease(requirement);
+    return trusted;
 }
 
 // Keep the unclipped Quartz frame for matching AX, even on secondary screens.
@@ -315,6 +371,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
 - (void)place:(CPRect)rect;
 - (void)hide;
 - (BOOL)open:(NSString *)link;
+- (NSString *)archiveCLI;
 - (uint8_t)takeAction;
 - (void)invalidate;
 @end
@@ -535,6 +592,50 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     if (window.visible) [window orderOut:nil];
 }
 
+- (NSString *)archiveCLI {
+    NSRunningApplication *host = _host;
+    if (!host || host.terminated || host.processIdentifier <= 0 || _windowID == kCGNullWindowID ||
+        ![host.bundleIdentifier.lowercaseString hasPrefix:@"com.openai."]) return nil;
+    NSURL *root = host.bundleURL.URLByResolvingSymlinksInPath;
+    if (!root.isFileURL || !root.path.isAbsolutePath || ![root.pathExtension.lowercaseString isEqual:@"app"])
+        return nil;
+    // Never resolve the shell launcher in codex-cli/bin. Older versions
+    // shipped the signed binary directly in Resources. Only use that layout
+    // if the nested bundle is absent, not when its verification fails.
+    NSURL *inner = [root URLByAppendingPathComponent:@"Contents/Resources/codex-cli/CodexCLI.app"
+                                          isDirectory:YES];
+    struct stat bundleInfo;
+    if (!inner.fileSystemRepresentation) return nil;
+    if (lstat(inner.fileSystemRepresentation, &bundleInfo) != 0) {
+        if (errno != ENOENT) return nil;
+        inner = nil;
+    } else if (!S_ISDIR(bundleInfo.st_mode)) {
+        return nil;
+    }
+    NSURL *cli = inner ? [inner URLByAppendingPathComponent:@"Contents/MacOS/codex" isDirectory:NO]
+                       : [root URLByAppendingPathComponent:@"Contents/Resources/codex" isDirectory:NO];
+    const char *path = cli.fileSystemRepresentation;
+    struct stat before, after;
+    if (!path || ![cli.URLByResolvingSymlinksInPath.path isEqualToString:cli.path] ||
+        lstat(path, &before) != 0 || !S_ISREG(before.st_mode) ||
+        (before.st_mode & (S_IWOTH | S_ISUID | S_ISGID)) ||
+        ![NSFileManager.defaultManager isExecutableFileAtPath:cli.path]) return nil;
+    // Restrict the target to a native or universal Mach-O, never a script.
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return nil;
+    uint32_t magic = 0;
+    ssize_t count = read(fd, &magic, sizeof(magic));
+    close(fd);
+    if (count != sizeof(magic) || (magic != MH_MAGIC_64 && magic != FAT_CIGAM &&
+        magic != FAT_MAGIC && magic != FAT_CIGAM_64 && magic != FAT_MAGIC_64)) return nil;
+    if (!CPTrustedCLI(host.processIdentifier, root, cli, inner) || host.terminated ||
+        lstat(path, &after) != 0 || before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
+        before.st_size != after.st_size || before.st_ctimespec.tv_sec != after.st_ctimespec.tv_sec ||
+        before.st_ctimespec.tv_nsec != after.st_ctimespec.tv_nsec ||
+        ![cli.URLByResolvingSymlinksInPath.path isEqualToString:cli.path]) return nil;
+    return cli.path;
+}
+
 - (BOOL)open:(NSString *)link {
     if (!link) return NO;
     NSURLComponents *parts = [NSURLComponents componentsWithString:link];
@@ -598,6 +699,14 @@ void cp_macos_hide(void *context) {
 uint8_t cp_macos_open(void *context, const char *url) {
     @autoreleasepool {
         return [(__bridge CPPaneBridge *)context open:[NSString stringWithUTF8String:url]];
+    }
+}
+
+uint8_t cp_macos_archive_cli(void *context, char *buffer, size_t capacity) {
+    @autoreleasepool {
+        if (!context || !buffer || !capacity || !NSThread.isMainThread) return 0;
+        NSString *path = [(__bridge CPPaneBridge *)context archiveCLI];
+        return [path getFileSystemRepresentation:buffer maxLength:capacity];
     }
 }
 

@@ -40,7 +40,7 @@ fn directory(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     directory("CODEX_HOME").or_else(|| {
         directory(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|p| p.join(".codex"))
     })
@@ -50,6 +50,62 @@ fn state_file(home: &Path) -> PathBuf {
     directory("CODEX_SQLITE_HOME")
         .unwrap_or_else(|| home.to_path_buf())
         .join("state_5.sqlite")
+}
+
+// Confirm membership immediately before asking the client to archive. The
+// native operation also visits spawned threads, which are hidden in the pane.
+pub(crate) fn archive_ready(target: &Chat) -> Result<(), &'static str> {
+    const CHANGED: &str = "会话或工作区已变化，请刷新后重试。";
+    const UNKNOWN: &str = "无法确认任务状态，请稍后重试。";
+    if valid_id(&target.id).as_deref() != Some(target.id.as_str()) {
+        return Err(CHANGED);
+    }
+    let visible = read().map_err(|_| CHANGED)?;
+    if visible.waiting_for_workspace || !visible.chats.contains(target) {
+        return Err(CHANGED);
+    }
+    let db = open(&state_file(&home().ok_or(CHANGED)?), 250).map_err(|_| UNKNOWN)?;
+    let keys = archive_keys(&db, target).map_err(|_| UNKNOWN)?;
+    if !activity::read(&keys).ok_or(UNKNOWN)?.is_empty() {
+        return Err("会话或子任务正在运行，结束后才能归档。");
+    }
+    Ok(())
+}
+
+fn archive_keys(db: &Connection, target: &Chat) -> SqlResult<activity::Keys> {
+    let key = target
+        .history_id
+        .clone()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut keys = vec![(target.id.clone(), key)];
+    if !columns(db, "thread_spawn_edges")?.contains("parent_thread_id") {
+        return Ok(keys);
+    }
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE children(id) AS (
+             SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id=?1
+             UNION
+             SELECT e.child_thread_id FROM thread_spawn_edges e JOIN children c ON c.id=e.parent_thread_id
+         )
+         SELECT t.id,t.rollout_path FROM threads t JOIN children c ON c.id=t.id
+         WHERE t.archived=0 AND t.id<>?1"
+    )?;
+    let mut rows = stmt.query([&target.id])?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let history = activity::history_id(&id, row.get_ref(1)?.as_str().ok())
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        keys.push((id, history));
+    }
+    Ok(keys)
+}
+
+pub(crate) fn archived(id: &str) -> Option<bool> {
+    let db = open(&state_file(&home()?), 250).ok()?;
+    db.query_row("SELECT archived FROM threads WHERE id=?1", [id], |r| {
+        r.get(0)
+    })
+    .ok()
 }
 
 fn open(path: &Path, timeout_ms: u64) -> SqlResult<Connection> {
@@ -813,6 +869,39 @@ mod tests {
     use serde_json::json;
 
     const ANCHOR: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn archive_checks_only_the_selected_tree_and_handles_duplicate_edges() -> SqlResult<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT,rollout_path TEXT, archived INTEGER);
+            CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT);
+            INSERT INTO threads VALUES ('parent',NULL,0),('child',NULL,0),
+              ('grandchild',NULL,0),('archived',NULL,1),('other',NULL,0);
+            INSERT INTO thread_spawn_edges VALUES ('parent','child'),('parent','child'),
+              ('child','grandchild'),('child','archived'),('grandchild','child');
+            PRAGMA query_only=ON;",
+        )?;
+        let mut target = Chat {
+            id: "parent".into(),
+            history_id: Some("reverted".into()),
+            ..Chat::default()
+        };
+        let mut keys = archive_keys(&db, &target)?;
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                ("child".into(), "child".into()),
+                ("grandchild".into(), "grandchild".into()),
+                ("parent".into(), "reverted".into())
+            ]
+        );
+        target.history_id = None;
+        assert!(archive_keys(&db, &target).is_err());
+        assert!(archive_ready(&target).is_err());
+        Ok(())
+    }
 
     fn fixture() -> SqlResult<(Connection, Connection)> {
         let db = Connection::open_in_memory()?;

@@ -226,10 +226,6 @@ impl State {
         ));
     }
     pub fn projects(&self, ui: &Panel) {
-        let mut counts = HashMap::<&str, usize>::new();
-        for c in &self.catalog.chats {
-            *counts.entry(&c.project_id).or_default() += 1;
-        }
         let mut groups = Vec::<(&str, Vec<&Project>)>::new();
         let mut indices = HashMap::<&str, usize>::new();
         for p in &self.catalog.projects {
@@ -261,20 +257,15 @@ impl State {
                     key: id.into(),
                     label: header.section_name.as_str().into(),
                     section: true,
-                    count: group.len().to_string().into(),
+                    project_count: group.len() as i32,
                     ..base.clone()
                 });
             }
             if !folded {
                 for p in group {
-                    let count = counts
-                        .get(p.id.as_str())
-                        .map(|n| n.to_string())
-                        .unwrap_or_default();
                     list.push(Entry {
                         key: p.id.as_str().into(),
                         label: p.name.as_str().into(),
-                        count: count.into(),
                         ..base.clone()
                     });
                 }
@@ -287,6 +278,7 @@ impl State {
         // The title follows the catalog, even when the project is folded away.
         ui.set_filter_title(self.filter.title(&self.catalog.projects).into());
         ui.set_filtered(self.filter != Filter::All);
+        ui.set_project_filter(matches!(self.filter, Filter::Project(_)));
         let keyword = ui.get_query().trim().to_lowercase();
         let allowed: HashMap<_, _> = self
             .catalog
@@ -361,6 +353,13 @@ impl State {
         self.conversations(ui);
         self.show_picker(ui);
         ui.set_waiting_for_workspace(self.catalog.waiting_for_workspace);
+    }
+
+    pub fn archive_target(&self, id: &str) -> Option<&crate::catalog::Chat> {
+        if self.catalog.waiting_for_workspace || self.running.contains(id) {
+            return None;
+        }
+        self.catalog.chats.iter().find(|chat| chat.id == id)
     }
     pub fn link(&self, kind: &str, key: &str) -> Result<String, &'static str> {
         if kind == "chat" {

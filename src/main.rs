@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 slint::include_modules!();
 mod appearance;
+mod archive;
 mod catalog;
 mod check;
 mod model;
@@ -26,6 +27,7 @@ enum Update {
     Preferences(Theme, Option<f64>),
     Activity(u64, Option<HashSet<String>>),
     Catalog(Result<catalog::Catalog, String>),
+    Archived(String, Result<(), &'static str>),
 }
 
 struct Controller {
@@ -45,6 +47,8 @@ struct Controller {
     last_activity: Instant,
     pending_settings: bool,
     pending_catalog: bool,
+    confirming: Option<catalog::Chat>,
+    discard_catalog: bool,
     next_host: Instant,
     next_login_check: Instant,
     error: bool,
@@ -69,6 +73,8 @@ impl Controller {
             last_activity: Instant::now(),
             pending_settings: false,
             pending_catalog: false,
+            confirming: None,
+            discard_catalog: false,
             next_host: Instant::now(),
             next_login_check: Instant::now(),
             dirty: None,
@@ -99,6 +105,28 @@ impl Controller {
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Update::Archived(id, result) => {
+                    if ui.get_archiving_id() != id.as_str() {
+                        continue;
+                    }
+                    ui.set_archiving_id("".into());
+                    match result {
+                        Ok(()) => {
+                            self.state.catalog.chats.retain(|chat| chat.id != id);
+                            self.catalog_revision = self.catalog_revision.wrapping_add(1);
+                            if ui.get_active_id() == id.as_str() {
+                                ui.set_active_id("".into());
+                            }
+                            self.state.draw(ui);
+                            ui.set_notice("已归档，可在原生设置的「已归档聊天」中恢复。".into());
+                        }
+                        Err(message) => ui.set_notice(message.into()),
+                    }
+                    self.error = false;
+                    // A catalog snapshot already in flight may predate the archive.
+                    self.discard_catalog = self.pending_catalog;
+                    self.refresh(ui);
+                }
                 Update::Activity(revision, running) => {
                     if revision != self.catalog_revision || self.state.catalog.waiting_for_workspace
                     {
@@ -126,6 +154,10 @@ impl Controller {
                 }
                 Update::Catalog(result) => {
                     self.pending_catalog = false;
+                    if std::mem::take(&mut self.discard_catalog) {
+                        self.refresh(ui);
+                        continue;
+                    }
                     self.next_catalog = Instant::now() + Duration::from_secs(8);
                     match result {
                         Ok(data) => {
@@ -142,6 +174,15 @@ impl Controller {
                                 self.state.today = now.date_naive();
                                 let old_auto = self.state.prefs.auto_colors.clone();
                                 self.state.apply_catalog(data);
+                                if self
+                                    .confirming
+                                    .as_ref()
+                                    .is_some_and(|chat| !self.state.catalog.chats.contains(chat))
+                                {
+                                    self.confirming = None;
+                                    ui.set_archive_title("".into());
+                                    ui.set_notice("会话已变化，请重新选择。".into());
+                                }
                                 self.catalog_revision = self.catalog_revision.wrapping_add(1);
                                 self.next_settings = Instant::now();
                                 if old_auto != self.state.prefs.auto_colors {
@@ -242,6 +283,8 @@ impl Controller {
         }
         let Some(host) = native.sample(self.sidebar, self.state.scale) else {
             if self.visible {
+                self.confirming = None;
+                ui.set_archive_title("".into());
                 native.hide();
                 ui.set_pause_indicators(true);
                 self.visible = false;
@@ -262,6 +305,8 @@ impl Controller {
             if compact {
                 self.state.picker.clear();
                 ui.set_picker_name("".into());
+                self.confirming = None;
+                ui.set_archive_title("".into());
             }
             ui.set_compact(compact);
         }
@@ -282,6 +327,9 @@ impl Controller {
         }
     }
     fn activate(&mut self, ui: &Panel, kind: &str, id: &str) {
+        if kind == "chat" && ui.get_archiving_id() == id {
+            return;
+        }
         match self.state.link(kind, id) {
             Err(msg) => ui.set_notice(msg.into()),
             Ok(url) => {
@@ -298,8 +346,51 @@ impl Controller {
             }
         }
     }
+
+    fn confirm_archive(&mut self, ui: &Panel) {
+        ui.set_archive_title("".into());
+        let Some(target) = self.confirming.take() else {
+            return;
+        };
+        if self.state.archive_target(&target.id) != Some(&target) {
+            ui.set_notice("会话已变化或正在运行，请刷新后重试。".into());
+            return;
+        }
+        let Some(cli) = self.native.as_ref().and_then(Native::archive_cli) else {
+            ui.set_notice(archive::UNAVAILABLE.into());
+            return;
+        };
+        let id = target.id.clone();
+        ui.set_archiving_id(id.as_str().into());
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let _ = events.send(Update::Archived(id, archive::run(&cli, target)));
+        });
+    }
+
     fn action(&mut self, ui: &Panel, kind: &str, id: &str) {
+        if self.confirming.is_some()
+            && !matches!(kind, "confirm-archive" | "cancel-archive" | "quit")
+        {
+            return;
+        }
         match kind {
+            "archive" => {
+                if !ui.get_archiving_id().is_empty() {
+                    ui.set_notice("正在归档，请稍候。".into());
+                    return;
+                }
+                if let Some(chat) = self.state.archive_target(id) {
+                    ui.set_notice("".into());
+                    ui.set_archive_title(chat.title.replace(['\n', '\r'], " ").into());
+                    self.confirming = Some(chat.clone());
+                }
+            }
+            "cancel-archive" => {
+                self.confirming = None;
+                ui.set_archive_title("".into());
+            }
+            "confirm-archive" => self.confirm_archive(ui),
             "palette" => {
                 self.state.picker = id.into();
                 self.state.show_picker(ui);
@@ -420,7 +511,10 @@ fn bind(ui: &Panel, controller: Rc<RefCell<Controller>>) {
     let weak = ui.as_weak();
     ui.on_hotkey(move |command| {
         let Some(ui) = weak.upgrade() else { return };
-        if !ui.get_picker_name().is_empty() || ui.get_showing_projects() {
+        if !ui.get_picker_name().is_empty()
+            || !ui.get_archive_title().is_empty()
+            || ui.get_showing_projects()
+        {
             return;
         }
         let rows = ui.get_sessions();
