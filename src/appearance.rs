@@ -49,6 +49,11 @@ struct Chrome {
 }
 
 impl Chrome {
+    // The default desktop theme overrides the generic sidebar paint when
+    // wallpaper tinting is enabled on macOS and Windows.
+    const WINDOW_ALPHA: f64 = 0.80;
+    const RAIL_ALPHA: f64 = 0.50;
+
     fn frame_color(&self, dark: bool, surface: u32, ink: u32) -> u32 {
         if dark {
             blend(surface, ink, 0.07)
@@ -65,8 +70,8 @@ impl Chrome {
         }
         let frame = self.frame_color(dark, surface, ink);
         let base = if dark { 0x000000 } else { 0xf9f9f9 };
-        let window = blend(base, frame, 0.80);
-        blend(window, surface, 0.50)
+        let window = blend(base, frame, Self::WINDOW_ALPHA);
+        blend(window, surface, Self::RAIL_ALPHA)
     }
 
     #[cfg(target_os = "macos")]
@@ -74,14 +79,20 @@ impl Chrome {
         if self.opaque || self.other_preset {
             return None;
         }
-        // Flatten only the desktop's two translucent CSS paints (rail over
-        // window fill). Leave the actual backdrop and activation to AppKit.
+        // Composite the sidebar over the frame, keeping the remaining
+        // transparency for the native material behind both layers.
         let frame = self.frame_color(dark, surface, ink);
-        let window_alpha = if dark { 0.80 } else { 0.85 };
-        let rail_alpha = 0.65;
-        let alpha: f64 = rail_alpha + (1.0 - rail_alpha) * window_alpha;
-        let rgb = blend(frame, surface, rail_alpha / alpha);
-        Some((rgb, (alpha * 255.).round() as u8))
+        let frame_weight = (1.0 - Self::RAIL_ALPHA) * Self::WINDOW_ALPHA;
+        let alpha = ((Self::RAIL_ALPHA + frame_weight) * 255.).round() as u32;
+        let channel = |shift: u32| {
+            let rail = f64::from((surface >> shift) & 255);
+            let fill = f64::from((frame >> shift) & 255);
+            let premul = (rail * Self::RAIL_ALPHA + fill * frame_weight).round() as u32;
+            // Slint truncates channel * alpha / 255. Encode the smallest
+            // input that preserves the rounded premultiplied value.
+            (premul * 255).div_ceil(alpha) << shift
+        };
+        Some((channel(16) | channel(8) | channel(0), alpha as u8))
     }
 }
 
@@ -413,6 +424,30 @@ mod tests {
         let cfg = b"[desktop.appearanceLightChromeTheme]\ncontrast=95\nopaqueWindows=false";
         let light = Theme::parse(&cfg[..]).unwrap().palette(false);
         assert_ne!(light.bg, Theme::default().palette(false).bg);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_sidebar_preserves_desktop_layer_weights_after_premultiplication() {
+        let chrome = Chrome::default();
+        for (surface, ink) in [
+            (0x111111, 0xfcfcfc),
+            (0x1b324f, 0xeaf4fc),
+            (0xffffff, 0x111111),
+            (0x000000, 0x000000),
+            (0xffffff, 0xffffff),
+        ] {
+            for dark in [true, false] {
+                let (rgb, alpha) = chrome.material_tint(dark, surface, ink).unwrap();
+                assert_eq!(alpha, 230);
+                let frame = chrome.frame_color(dark, surface, ink);
+                for shift in [0, 8, 16] {
+                    let channel = |color: u32| (color >> shift) & 255u32;
+                    let expected = (5 * channel(surface) + 4 * channel(frame) + 5) / 10;
+                    assert_eq!(channel(rgb) * u32::from(alpha) / 255, expected);
+                }
+            }
+        }
     }
 
     #[test]
