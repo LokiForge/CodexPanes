@@ -388,6 +388,18 @@ fn bind(ui: &Panel, controller: Rc<RefCell<Controller>>) {
     });
 }
 
+fn raw_handle(ui: &Panel) -> Option<usize> {
+    let handle = ui.window().window_handle();
+    let raw = match handle.window_handle().ok()?.as_raw() {
+        #[cfg(windows)]
+        RawWindowHandle::Win32(w) => w.hwnd.get() as usize,
+        #[cfg(target_os = "macos")]
+        RawWindowHandle::AppKit(w) => w.ns_view.as_ptr() as usize,
+        _ => return None,
+    };
+    (raw != 0).then_some(raw)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     if let [_, flag, output] = args.as_slice() {
@@ -400,38 +412,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .renderer_name("software".into())
         .select()?;
     let ui = Panel::new()?;
-    ui.show()?;
-    let handle = ui.window().window_handle();
-    let raw = match handle.window_handle()?.as_raw() {
-        #[cfg(windows)]
-        RawWindowHandle::Win32(w) => w.hwnd.get() as usize,
-        #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(w) => w.ns_view.as_ptr() as usize,
-        _ => return Err("unsupported native window".into()),
+    let probe = args.get(1).is_some_and(|arg| arg == "--startup-check");
+    let theme = if probe {
+        Theme::default()
+    } else {
+        Theme::read()
     };
-    let mut native = Native::new(raw);
-    // Keep the Slint adapter alive while the OS hides just our own surface.
-    // No unmatched panel should remain visible when no client is running.
-    native.hide();
-    let theme = Theme::read();
-    let mut state = State::new(Preferences::load(), theme.palette(native.system_dark()));
+    let prefs = if probe {
+        Preferences::default()
+    } else {
+        Preferences::load()
+    };
+    let mut state = State::new(prefs, theme.palette(true));
     state.scale = theme.scale();
     state.draw(&ui);
     let mut app = Controller::demo(state);
-    app.native = Some(native);
-    app.sidebar = catalog::sidebar_width();
+    if !probe {
+        app.sidebar = catalog::sidebar_width();
+    }
     app.theme = theme;
     let app = Rc::new(RefCell::new(app));
     bind(&ui, app.clone());
+    // winit creates the actual native surface when its event loop resumes,
+    // after show() has returned. Keep the initial surface out of the way.
+    ui.window()
+        .set_position(slint::PhysicalPosition::new(-30000, -30000));
+    ui.show()?;
     let timer = Timer::default();
     let weak = ui.as_weak();
     let ctrl = app.clone();
+    let started = Instant::now();
+    let ready = Rc::new(std::cell::Cell::new(false));
+    let signal = ready.clone();
     timer.start(TimerMode::Repeated, Duration::from_millis(45), move || {
         if let Some(u) = weak.upgrade() {
+            if !signal.get() {
+                let Some(raw) = raw_handle(&u) else {
+                    if started.elapsed() > Duration::from_secs(6) {
+                        let _ = slint::quit_event_loop();
+                    }
+                    return;
+                };
+                signal.set(true);
+                if probe {
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+                let mut native = Native::new(raw);
+                native.hide();
+                let mut app = ctrl.borrow_mut();
+                app.state.palette = app.theme.palette(native.system_dark());
+                app.state.palette_to_ui(&u);
+                app.native = Some(native);
+            }
             ctrl.borrow_mut().tick(&u);
         }
     });
     slint::run_event_loop()?;
+    if !ready.get() {
+        return Err("No native window handle after winit initialization".into());
+    }
     app.borrow_mut().flush(&ui);
     Ok(())
 }
