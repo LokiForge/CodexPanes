@@ -190,7 +190,7 @@ impl State {
             ink: color(p.ink),
             accent: color(p.accent),
             on_accent: color(p.on_accent),
-            all_ink: color(blend(p.accent, p.ink, if p.dark { 0.60 } else { 0.51 })),
+            all_ink: color(if p.dark { 0xd2b7ff } else { 0x6432a6 }),
             sub: color(p.sub),
             muted: color(p.muted),
             field: color(p.field),

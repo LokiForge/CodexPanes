@@ -204,8 +204,8 @@ export component Panel inherits Window {
                 height:min(root.head - 10px,36px*root.s);
                 y:(root.head - self.height)/2;
                 border-radius:8px;
-                background:root.p.accent.with-alpha(all-click.pressed ? 0.36 : all-click.has-hover ? 0.27 : 0.18);
-                border-width:1px; border-color:root.p.accent.with-alpha(0.32);
+                background:root.p.all-ink.with-alpha(all-click.pressed ? 0.29 : all-click.has-hover ? 0.21 : root.p.dark ? 0.15 : 0.10);
+                border-width:1px; border-color:root.p.all-ink.with-alpha(root.p.dark ? 0.22 : 0.18);
                 accessible-role:button; accessible-label:"全部会话";
                 accessible-action-default=>{root.show-all();}
                 all-label := Text {
