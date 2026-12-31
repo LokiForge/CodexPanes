@@ -22,26 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, PartialEq)]
-enum Scope {
-    Automatic,
-    Selected(String),
-    All,
-}
-
-impl Scope {
-    fn anchor(&self) -> Option<&str> {
-        match self {
-            Self::Selected(id) => Some(id.as_str()),
-            _ => None,
-        }
-    }
-}
-
 enum Update {
     Preferences(Theme, Option<f64>),
     Activity(u64, Option<HashSet<String>>),
-    Catalog(Result<catalog::Catalog, String>, Scope, Option<String>),
+    Catalog(Result<catalog::Catalog, String>),
 }
 
 struct Controller {
@@ -50,8 +34,6 @@ struct Controller {
     theme: Theme,
     sidebar: Option<f64>,
     user_fold: bool,
-    scope: Scope,
-    last_anchor: Option<String>,
     visible: bool,
     width: f64,
     dirty: Option<Instant>,
@@ -77,8 +59,6 @@ impl Controller {
             theme: Theme::default(),
             sidebar: None,
             user_fold: false,
-            scope: Scope::Automatic,
-            last_anchor: None,
             visible: false,
             width: 440.,
             events,
@@ -110,24 +90,18 @@ impl Controller {
             return;
         }
         self.pending_catalog = true;
-        let scope = self.scope.clone();
         let events = self.events.clone();
         ui.set_last_refresh("正在刷新…".into());
         std::thread::spawn(move || {
-            let result = catalog::read(scope == Scope::All, scope.anchor());
-            let last = if result.as_ref().is_ok_and(|data| data.account_required) {
-                catalog::desktop_anchor()
-            } else {
-                None
-            };
-            let _ = events.send(Update::Catalog(result, scope, last));
+            let _ = events.send(Update::Catalog(catalog::read()));
         });
     }
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Update::Activity(revision, running) => {
-                    if revision != self.catalog_revision || self.state.catalog.account_required {
+                    if revision != self.catalog_revision || self.state.catalog.waiting_for_workspace
+                    {
                         continue;
                     }
                     if let Some(running) = running {
@@ -150,17 +124,14 @@ impl Controller {
                     }
                     self.theme = theme;
                 }
-                Update::Catalog(result, scope, last) => {
+                Update::Catalog(result) => {
                     self.pending_catalog = false;
-                    if scope != self.scope {
-                        self.refresh(ui);
-                        continue;
-                    }
                     self.next_catalog = Instant::now() + Duration::from_secs(8);
                     match result {
                         Ok(data) => {
-                            self.last_anchor = last;
-                            ui.set_has_last_workspace(self.last_anchor.is_some());
+                            if data.waiting_for_workspace {
+                                self.next_catalog = Instant::now() + Duration::from_secs(2);
+                            }
                             if self.error {
                                 ui.set_notice("".into());
                                 self.error = false;
@@ -176,10 +147,15 @@ impl Controller {
                                 if old_auto != self.state.prefs.auto_colors {
                                     self.modified();
                                 }
-                                if self.state.catalog.account_required {
-                                    ui.set_settings(false);
-                                    ui.invoke_close_search();
-                                    ui.set_showing_projects(false);
+                                let active = ui.get_active_id();
+                                if !active.is_empty()
+                                    && !self
+                                        .state
+                                        .catalog
+                                        .chats
+                                        .iter()
+                                        .any(|c| c.id == active.as_str())
+                                {
                                     ui.set_active_id("".into());
                                 }
                                 self.state.draw(ui);
@@ -254,18 +230,14 @@ impl Controller {
             self.next_settings = now + Duration::from_secs(1);
             self.pending_settings = true;
             let events = self.events.clone();
-            let scope = self.scope.clone();
             let revision = self.catalog_revision;
-            let keys = (!ui.get_compact() && !self.state.catalog.account_required)
+            let keys = (!ui.get_compact() && !self.state.catalog.waiting_for_workspace)
                 .then(|| catalog::activity::keys(&self.state.catalog));
             std::thread::spawn(move || {
                 if let Some(keys) = keys {
                     let _ = events.send(Update::Activity(revision, catalog::activity::read(&keys)));
                 }
-                let _ = events.send(Update::Preferences(
-                    Theme::read(),
-                    catalog::sidebar_width(scope.anchor()),
-                ));
+                let _ = events.send(Update::Preferences(Theme::read(), catalog::sidebar_width()));
             });
         }
         let Some(host) = native.sample(self.sidebar, self.state.scale) else {
@@ -305,7 +277,7 @@ impl Controller {
         if ui.get_layout_status() != status {
             ui.set_layout_status(status.into());
         }
-        if !self.state.catalog.account_required && now >= self.next_catalog {
+        if now >= self.next_catalog {
             self.refresh(ui);
         }
     }
@@ -382,16 +354,6 @@ impl Controller {
                 }
             }
             "refresh" => self.refresh(ui),
-            "last-workspace" => {
-                if let Some(id) = &self.last_anchor {
-                    self.scope = Scope::Selected(id.clone());
-                    self.refresh(ui);
-                }
-            }
-            "consent" => {
-                self.scope = Scope::All;
-                self.refresh(ui);
-            }
             "follow" => {
                 let requested = !ui.get_follow_enabled();
                 if let Some(native) = self.native.as_mut() {
@@ -541,7 +503,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.draw(&ui);
     let mut app = Controller::demo(state);
     if !probe {
-        app.sidebar = catalog::sidebar_width(None);
+        app.sidebar = catalog::sidebar_width();
     }
     app.theme = theme;
     let app = Rc::new(RefCell::new(app));

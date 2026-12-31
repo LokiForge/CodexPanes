@@ -24,7 +24,7 @@ pub(super) fn history_id(id: &str, path: Option<&str>) -> Option<String> {
 pub type Keys = Vec<(String, String)>;
 
 pub fn keys(catalog: &Catalog) -> Keys {
-    if catalog.account_required {
+    if catalog.waiting_for_workspace {
         return Vec::new();
     }
     catalog
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn activity_is_suppressed_until_the_catalog_has_a_scope() {
         let mut catalog = Catalog {
-            account_required: true,
+            waiting_for_workspace: true,
             chats: vec![super::super::Chat {
                 id: ONE.into(),
                 history_id: Some(TWO.into()),
@@ -166,7 +166,7 @@ mod tests {
             ..Default::default()
         };
         assert!(keys(&catalog).is_empty());
-        catalog.account_required = false;
+        catalog.waiting_for_workspace = false;
         assert_eq!(keys(&catalog), vec![(ONE.into(), TWO.into())]);
     }
 

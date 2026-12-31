@@ -20,8 +20,7 @@ export component Panel inherits Window {
     in property <string> notice;
     in property <string> layout-status;
     in property <string> last-refresh;
-    in property <bool> account;
-    in property <bool> has-last-workspace;
+    in property <bool> waiting-for-workspace;
     in property <bool> oldest;
     in property <bool> follow-enabled;
     in property <bool> compact;
@@ -41,7 +40,7 @@ export component Panel inherits Window {
     private property <bool> project-mode: root.narrow && root.showing-projects;
     // Only a click in the conversation list may be delivered without
     // activating the Windows tool window. Keep the header and menus focusable.
-    out property <float> chat-left: root.compact || root.account || root.settings || root.project-mode
+    out property <float> chat-left: root.compact || root.waiting-for-workspace || root.settings || root.project-mode
         || root.picker-name != "" || root.notice != "" || root.sessions.length == 0
         ? -1 : right.x / 1px;
     out property <float> chat-top: root.head / 1px;
@@ -59,7 +58,7 @@ export component Panel inherits Window {
         root.action("all","");
     }
     public function search() {
-        if !account && !compact {
+        if !compact {
             root.settings=false; root.showing-projects=false;
             root.searching=true; edit.focus(); edit.select-all();
         }
@@ -83,7 +82,7 @@ export component Panel inherits Window {
                 if e.text=="n" && !root.searching && !root.settings {root.action("new","");return accept;}
             }
             if e.text==Key.F5 {root.action("refresh","");return accept;}
-            if !root.searching && !root.settings && !root.account {
+            if !root.searching && !root.settings && !root.waiting-for-workspace && root.sessions.length > 0 {
                 if e.text==Key.DownArrow {root.hotkey("next");return accept;}
                 if e.text==Key.UpArrow {root.hotkey("prev");return accept;}
                 if e.text==Key.Return {root.hotkey("open");return accept;}
@@ -91,7 +90,7 @@ export component Panel inherits Window {
             reject
         }
         Rectangle {
-            visible:!root.compact && !root.account && !root.settings;
+            visible:!root.compact && !root.settings;
             clip:true;
             right := Rectangle {
                 x:root.narrow ? 0px : root.left*1px + 1px;
@@ -117,7 +116,7 @@ export component Panel inherits Window {
                         }
                         Text {
                             x:heading.width + 7px; width:self.preferred-width;
-                            visible:(root.filtered || root.narrow) && self.x + self.width <= parent.width;
+                            visible:!root.waiting-for-workspace && (root.filtered || root.narrow) && self.x + self.width <= parent.width;
                             height:parent.height; vertical-alignment:center;
                             text:"\{root.sessions.length}"; font-size:12px*root.s; color:root.p.muted;
                         }
@@ -142,30 +141,31 @@ export component Panel inherits Window {
                             font-size:13px; color:root.p.ink; single-line:true;vertical-alignment:center;
                             selection-background-color:root.p.accent;selection-foreground-color:root.p.on-accent;
                             edited=>{root.action("search",self.text);}
-                            accepted=>{root.action("first","");}
+                            accepted=>{if !root.waiting-for-workspace {root.action("first","");}}
                         }
                         Action {x:parent.width - 31px; y:1px; width:30px;height:30px;p:root.p;kind:"close";label:"关闭搜索";glyph-size:14px;
                             triggered=>{root.close-search();root.action("search","");} }
                     }
                 }
                 chats := ListView {
-                    visible:!root.project-mode;
+                    visible:!root.project-mode && !root.waiting-for-workspace;
                     x:0; y:root.head; width:parent.width; height:max(1px,parent.height - root.head);
                     vertical-scrollbar-policy:always-off; horizontal-scrollbar-policy:always-off;
                     mouse-drag-pan-enabled:false;
                     for chat in root.sessions : ChatRow {
                         item:chat; p:root.p; selected:root.active-id==chat.key;
-                        animate-running:!root.pause-indicators && !root.settings && !root.account && !root.project-mode;
+                        animate-running:!root.pause-indicators && !root.settings && !root.waiting-for-workspace && !root.project-mode;
                         open=>{keys.focus();root.action("chat",chat.key);}
                     }
                 }
-                if !root.project-mode: SlimScroll {
+                if !root.project-mode && !root.waiting-for-workspace: SlimScroll {
                     p:root.p; x:parent.width - self.width; y:root.head; height:chats.height;
                     extent:chats.content-height; offset<=>chats.content-y;
                 }
-                if !root.project-mode && root.sessions.length==0: Text {
+                if !root.project-mode && (root.waiting-for-workspace || root.sessions.length==0): Text {
                     x:12px;y:root.head;width:parent.width - 24px;height:max(1px,parent.height - root.head);
-                    text:root.notice!=""?"":root.searching?"没有匹配的会话":"暂无本地会话";
+                    text:root.waiting-for-workspace?"等待 ChatGPT 同步会话":root.notice!=""?"":root.searching?"没有匹配的会话":"暂无本地会话";
+                    wrap:word-wrap;
                     horizontal-alignment:center;vertical-alignment:center; color:root.p.muted;font-size:13px;
                 }
             }
@@ -207,7 +207,7 @@ export component Panel inherits Window {
                 accessible-role:button; accessible-label:"全部会话";
                 accessible-action-default=>{root.show-all();}
                 all-label := Text {
-                    x:all-count.visible ? 12px : (parent.width - self.width)/2;
+                    x:all-count.visible || !root.narrow ? 12px : (parent.width - self.width)/2;
                     width:self.preferred-width; height:parent.height; vertical-alignment:center;
                     text:"全部"; font-size:min(17px,14px*root.s); font-weight:600;
                     color:root.p.ink;
@@ -215,7 +215,7 @@ export component Panel inherits Window {
                 all-count := Text {
                     width:self.preferred-width; height:parent.height; vertical-alignment:center;
                     x:parent.width - self.width - 10px;
-                    visible:parent.width >= all-label.preferred-width + self.preferred-width + 30px;
+                    visible:!root.waiting-for-workspace && parent.width >= all-label.preferred-width + self.preferred-width + 30px;
                     text:"\{root.total}"; font-size:min(15px,12px*root.s); color:root.p.muted;
                 }
                 all-click := TouchArea { mouse-cursor:pointer; clicked=>{root.show-all();} }
@@ -227,23 +227,6 @@ export component Panel inherits Window {
                 x:root.left*1px - 3px;width:7px;mouse-cursor:col-resize;
                 moved=>{ if self.pressed {root.resize-pane((self.x + self.mouse-x)/1px);} }
                 double-clicked=>{root.resize-pane(0);}
-            }
-        }
-        if root.account && !root.compact: Flickable {
-            content-width:self.width;content-height:max(self.height,scope-layout.preferred-height);
-            scope-layout := VerticalLayout {
-                width:parent.width;height:max(parent.height,self.preferred-height);
-                padding:14px; spacing:9px; alignment:center;
-                Text {text:"选择会话范围";font-size:16px;font-weight:600;color:root.p.ink;}
-                Text {text:"本机有多个账号或旧记录，无法确认当前账号。选择仅在本次运行中生效。";wrap:word-wrap;color:root.p.sub;font-size:13px;}
-                if root.has-last-workspace: Action {p:root.p;background:root.p.selected;height:34px;caption:"仅查看上次打开的工作区";label:self.caption;triggered=>{root.action("last-workspace","");}}
-                Action {p:root.p;height:34px;caption:"查看本机所有账号的标题";label:self.caption;triggered=>{root.action("consent","");}}
-                HorizontalLayout {
-                    height:30px;
-                    Action {p:root.p;caption:"退出";label:self.caption;triggered=>{root.action("quit","");}}
-                    Action {p:root.p;caption:"重试";label:self.caption;triggered=>{root.action("refresh","");}}
-                    Action {p:root.p;caption:"收起";label:self.caption;triggered=>{root.action("collapse","");}}
-                }
             }
         }
         if root.settings && !root.compact: Rectangle {

@@ -121,7 +121,7 @@ fn sample() -> Result<State, Box<dyn Error>> {
     state.apply_catalog(Catalog {
         projects,
         chats,
-        account_required: false,
+        waiting_for_workspace: false,
     });
     Ok(state)
 }
@@ -646,20 +646,40 @@ fn exercise(output: &Path) -> Check {
         controller.state.apply_catalog(original);
         controller.state.draw(&ui);
     }
-    resize(296, 620);
-    ui.set_account(true);
-    ui.set_has_last_workspace(true);
-    app.borrow_mut().last_anchor = Some(first.key.to_string());
-    preview(&window, output, "scope.png")?;
-    require(app.borrow().scope == crate::Scope::Automatic, "unset scope")?;
-    action("last-workspace", "");
+    resize(480, 716);
+    let original = app.borrow().state.catalog.clone();
+    let projects_only = Catalog {
+        projects: original.projects.clone(),
+        chats: Vec::new(),
+        waiting_for_workspace: true,
+    };
+    {
+        let mut controller = app.borrow_mut();
+        controller.state.apply_catalog(projects_only);
+        controller.state.draw(&ui);
+    }
     require(
-        app.borrow().scope.anchor() == Some(first.key.as_str()),
-        "explicit last workspace only",
+        ui.get_folders().row_count() == 14 && ui.get_sessions().row_count() == 0,
+        "project list available while waiting for the desktop",
     )?;
-    action("consent", "");
-    require(app.borrow().scope == crate::Scope::All, "explicit all")?;
-    ui.set_account(false);
+    click(&window, 78., 178.);
+    require(
+        ui.get_filter_title() == studio.label,
+        "startup must not block filters",
+    )?;
+    preview(&window, output, "projects-only.png")?;
+    click(&window, 418., 26.);
+    require(ui.get_settings(), "startup must not block settings")?;
+    ui.invoke_back();
+    {
+        let mut controller = app.borrow_mut();
+        controller.state.apply_catalog(original);
+        controller.state.draw(&ui);
+    }
+    require(
+        ui.get_filter_title() == studio.label && ui.get_sessions().row_count() == 8,
+        "filter lost when chats synced automatically",
+    )?;
 
     action("collapse", "");
     require(app.borrow().user_fold, "collapse callback")?;
@@ -682,7 +702,7 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "PASS · Slint software renderer, synthetic data only\n",
                 "11 projects, 3 sections, 24 sessions, local clock and day labels\n",
                 "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
-                "Follow setting, session opening and explicit workspace selection passed\n",
+                "Follow setting, session opening and automatic workspace sync passed\n",
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
                 "Activity, motion, completion, scope isolation and sorting passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",

@@ -13,7 +13,7 @@ pub mod activity;
 pub struct Catalog {
     pub projects: Vec<Project>,
     pub chats: Vec<Chat>,
-    pub account_required: bool,
+    pub waiting_for_workspace: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -58,15 +58,7 @@ fn open(path: &Path, timeout_ms: u64) -> SqlResult<Connection> {
     Ok(db)
 }
 
-/// Check whether we can offer the most recent workspace to the user. Never
-/// apply this thread anchor to a catalog query until the user selects it.
-pub fn desktop_anchor() -> Option<String> {
-    let home = home()?;
-    let db = open(&state_file(&home), 500).ok()?;
-    let prefs = open(&home.join(".codex-global-state.sqlite"), 500).ok()?;
-    last_workspace(&db, &prefs).ok()?
-}
-
+// A desktop route is usable only when its scope and the thread's owner agree.
 fn last_workspace(db: &Connection, prefs: &Connection) -> SqlResult<Option<String>> {
     // Keep the statement open while reading the account's section metadata,
     // so both preferences come from one SQLite snapshot.
@@ -106,24 +98,27 @@ fn last_workspace(db: &Connection, prefs: &Connection) -> SqlResult<Option<Strin
     Ok(Some(id))
 }
 
-fn selected_thread(explicit_anchor: Option<&str>) -> Option<String> {
-    explicit_anchor
-        .map(str::to_owned)
-        .or_else(|| env::var("CODEX_THREAD_ID").ok().filter(|id| !id.is_empty()))
+fn launch_thread() -> Option<String> {
+    env::var("CODEX_THREAD_ID").ok().filter(|id| !id.is_empty())
 }
 
-pub fn read(all_local: bool, explicit_anchor: Option<&str>) -> Result<Catalog, String> {
+pub fn read() -> Result<Catalog, String> {
     let home = home().ok_or("找不到 Codex 用户目录。")?;
     let db = open(&state_file(&home), 1000).map_err(|_| "无法打开本机索引，请先启动 Codex。")?;
-    let prefs = open(&home.join(".codex-global-state.sqlite"), 500).ok();
-    let thread = selected_thread(explicit_anchor);
-    load(
-        &db,
-        prefs.as_ref(),
-        thread.as_deref(),
-        all_local && explicit_anchor.is_none(),
-    )
-    .map_err(|_| "无法读取 Codex 本机索引，请检查版本或稍后重试。".to_owned())
+    let prefs_path = home.join(".codex-global-state.sqlite");
+    let prefs = match open(&prefs_path, 500) {
+        Ok(conn) => Some(conn),
+        Err(_) if !prefs_path.exists() => None,
+        Err(_) => return Err("暂时无法读取项目分区，稍后自动重试。".into()),
+    };
+    // Keep route, section membership, pins and project order in one snapshot.
+    let snapshot = prefs
+        .as_ref()
+        .map(Connection::unchecked_transaction)
+        .transpose()
+        .map_err(|_| "暂时无法读取项目分区，稍后自动重试。")?;
+    load(&db, snapshot.as_deref(), launch_thread().as_deref())
+        .map_err(|_| "无法读取 Codex 本机索引，请检查版本或稍后重试。".to_owned())
 }
 
 fn columns(db: &Connection, table: &str) -> SqlResult<HashSet<String>> {
@@ -195,13 +190,13 @@ fn scope_column(prefs: &Connection) -> SqlResult<&'static str> {
     })
 }
 
-fn scoped_sections(prefs: &Connection, account: &str) -> SqlResult<Option<(String, Value)>> {
+fn section_configs(prefs: &Connection) -> SqlResult<Vec<(String, String, Value)>> {
     let scope = scope_column(prefs)?;
     let mut stmt = prefs.prepare(&format!(
         "SELECT {scope}, value FROM settings WHERE key='sidebar-custom-sections-v3'"
     ))?;
     let mut rows = stmt.query([])?;
-    let mut found = None;
+    let mut configs = Vec::new();
     while let Some(row) = rows.next()? {
         let Ok(raw) = row.get::<_, String>(1) else {
             continue;
@@ -209,25 +204,52 @@ fn scoped_sections(prefs: &Connection, account: &str) -> SqlResult<Option<(Strin
         let Ok(json) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if let Some(config) = json.get(account).filter(|v| v.is_object()) {
-            if found.is_some() {
-                return Ok(None);
+        if let Value::Object(accounts) = json {
+            for (account, config) in accounts {
+                if !account.trim().is_empty() && config.is_object() {
+                    configs.push((account, row.get(0)?, config));
+                }
             }
-            found = Some((row.get(0)?, config.clone()));
         }
     }
-    Ok(found)
+    Ok(configs)
 }
 
-pub fn sidebar_width(explicit_anchor: Option<&str>) -> Option<f64> {
+fn scoped_sections(prefs: &Connection, account: &str) -> SqlResult<Option<(String, Value)>> {
+    let mut matches = section_configs(prefs)?
+        .into_iter()
+        .filter(|(id, _, _)| id == account);
+    let first = matches.next();
+    Ok(if matches.next().is_none() {
+        first.map(|(_, scope, config)| (scope, config))
+    } else {
+        None
+    })
+}
+
+// A double-click or login launch has no CODEX_THREAD_ID. Re-check the desktop
+// on refresh, without inferring a chat owner from project names or pins.
+fn workspace_owner(
+    db: &Connection,
+    fields: &HashSet<String>,
+    prefs: Option<&Connection>,
+    thread: Option<&str>,
+) -> SqlResult<Option<Owner>> {
+    let route = match prefs {
+        Some(p) => last_workspace(db, p)?,
+        None => None,
+    };
+    owner(db, fields, route.as_deref().or(thread))
+}
+
+pub fn sidebar_width() -> Option<f64> {
     let home = home()?;
     let prefs = open(&home.join(".codex-global-state.sqlite"), 100).ok()?;
     width(&prefs, || {
-        let thread = selected_thread(explicit_anchor)?;
-        let current = valid_id(&thread)?;
         let db = open(&state_file(&home), 100).ok()?;
         let fields = columns(&db, "threads").ok()?;
-        let [account, _] = owner(&db, &fields, Some(&current)).ok()??;
+        let [account, _] =
+            workspace_owner(&db, &fields, Some(&prefs), launch_thread().as_deref()).ok()??;
         Some(account)
     })
     .ok()?
@@ -292,21 +314,21 @@ fn project_keys(value: &Value) -> impl Iterator<Item = &str> {
         .filter(|s| !s.is_empty())
 }
 
-fn sidebar(prefs: &Connection, account: Option<&str>) -> SqlResult<Value> {
+fn shared_sidebar(prefs: &Connection) -> SqlResult<Value> {
     let scope = scope_column(prefs)?;
-    let current = match account {
-        Some(id) => scoped_sections(prefs, id)?,
-        None => None,
-    };
     let mut stmt = prefs.prepare(&format!(
-        "SELECT key, value FROM settings WHERE
-         ({scope}='global' AND key IN ('projectless-thread-ids','thread-project-assignments',
+        "SELECT key, value FROM settings WHERE {scope}='global' AND key IN (
+           'projectless-thread-ids','thread-project-assignments',
            'app-server-project-id-by-legacy-project-id-by-host','local-projects',
-           'pinned-project-ids','project-order'))
-         OR ({scope}=? AND key IN ('unified-sidebar-pinned-order-v1','unified-sidebar-project-order-v1'))"
+           'pinned-project-ids','project-order')"
     ))?;
-    let mut rows = stmt.query([current.as_ref().map(|(scope, _)| scope.as_str())])?;
+    let rows = stmt.query([])?;
     let mut settings = serde_json::json!({});
+    merge_settings(&mut settings, rows)?;
+    Ok(settings)
+}
+
+fn merge_settings(settings: &mut Value, mut rows: rusqlite::Rows<'_>) -> SqlResult<()> {
     while let Some(row) = rows.next()? {
         let Ok(raw) = row.get::<_, String>(1) else {
             continue;
@@ -316,24 +338,17 @@ fn sidebar(prefs: &Connection, account: Option<&str>) -> SqlResult<Value> {
             settings[key] = json;
         }
     }
-    if let Some((_, config)) = current {
-        settings["custom"] = config;
-    }
-    Ok(settings)
+    Ok(())
 }
 
 // Build SQL only from known column names, so older local indexes do not need
-// a migration. Missing account columns still require explicit all-local access.
+// a migration. Never issue a title query without an owner predicate.
 struct Thread {
     chat: Chat,
     cwd: String,
 }
 
-fn threads(
-    db: &Connection,
-    fields: &HashSet<String>,
-    owner: Option<&Owner>,
-) -> SqlResult<Vec<Thread>> {
+fn threads(db: &Connection, fields: &HashSet<String>, owner: &Owner) -> SqlResult<Vec<Thread>> {
     let mut titles = Vec::new();
     for key in ["name", "title"] {
         if fields.contains(key) {
@@ -354,10 +369,9 @@ fn threads(
     {
         return Err(rusqlite::Error::InvalidQuery);
     }
-    let mut filters = Vec::<String>::new();
-    if owner.is_some() {
-        filters.push("t.creator_account_id=? AND t.creator_user_id=?".into());
-    }
+    let mut filters = vec![String::from(
+        "t.creator_account_id=? AND t.creator_user_id=?",
+    )];
     if fields.contains("archived") {
         filters.push("t.archived=0".into());
     }
@@ -414,7 +428,7 @@ fn threads(
         filters.join(" AND ")
     );
     let mut stmt = db.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(owner.into_iter().flatten()))?;
+    let mut rows = stmt.query(params_from_iter(owner))?;
     let mut seen = HashSet::new();
     let mut results = Vec::new();
     while let Some(row) = rows.next()? {
@@ -634,6 +648,47 @@ impl Projects {
             .map(|(_, index)| *index)
     }
 
+    // Projects are local to this computer. A workspace with an empty section
+    // store must not wipe out the one usable layout for these same projects.
+    // Resolve project aliases first, ignore chat-only or stale sections, and
+    // never concatenate independent layouts or use them to select chat titles.
+    fn apply_layout(
+        &self,
+        prefs: &Connection,
+        account: Option<&str>,
+        settings: &mut Value,
+    ) -> SqlResult<()> {
+        let configs = section_configs(prefs)?;
+        let current = account.and_then(|id| {
+            let mut matches = configs.iter().filter(|(key, _, _)| key == id);
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        });
+        let usable = |config: &Value| {
+            config["sections"].as_array().is_some_and(|sections| {
+                sections.iter().any(|section| {
+                    section["id"].as_str().is_some_and(|id| !id.is_empty())
+                        && project_keys(&section["itemKeys"])
+                            .any(|key| self.by_key.contains_key(key))
+                })
+            })
+        };
+        let mut candidates = configs.iter().filter(|(_, _, config)| usable(config));
+        let unique = candidates.next().filter(|_| candidates.next().is_none());
+        let Some((_, scope, config)) = current.filter(|(_, _, v)| usable(v)).or(unique).or(current)
+        else {
+            return Ok(());
+        };
+        let column = scope_column(prefs)?;
+        let mut stmt = prefs.prepare(&format!(
+            "SELECT key, value FROM settings WHERE {column}=? AND key IN
+            ('unified-sidebar-pinned-order-v1','unified-sidebar-project-order-v1')"
+        ))?;
+        merge_settings(settings, stmt.query([scope])?)?;
+        settings["custom"] = config.clone();
+        Ok(())
+    }
+
     fn ordered(&self, settings: &Value) -> Vec<Project> {
         let custom = &settings["custom"];
         let folded: HashSet<_> = strings(&custom["collapsedSectionIds"]).collect();
@@ -652,19 +707,29 @@ impl Projects {
             }
         };
         let show_index = |key: &str| self.by_key.get(key).copied();
-        let pins = &settings["unified-sidebar-pinned-order-v1"];
-        let pinned: Vec<_> = if pins.is_array() {
-            project_keys(pins).collect()
-        } else {
-            strings(&settings["pinned-project-ids"]).collect()
-        };
-        for index in pinned.into_iter().filter_map(show_index) {
-            show(index, "pinned", "已置顶");
-        }
         let sections = custom["sections"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]);
+        let pins = &settings["unified-sidebar-pinned-order-v1"];
+        if pins.is_array() {
+            for index in project_keys(pins).filter_map(show_index) {
+                show(index, "pinned", "已置顶");
+            }
+        } else {
+            // Legacy global pins can be older than native section membership.
+            let grouped: HashSet<_> = sections
+                .iter()
+                .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
+                .flat_map(|s| project_keys(&s["itemKeys"]))
+                .filter_map(show_index)
+                .collect();
+            for index in strings(&settings["pinned-project-ids"]).filter_map(show_index) {
+                if !grouped.contains(&index) {
+                    show(index, "pinned", "已置顶");
+                }
+            }
+        }
         let section_ids = sections.iter().filter_map(|v| v["id"].as_str());
         let mut visited = HashSet::new();
         for key in strings(&custom["sectionOrder"]).chain(section_ids) {
@@ -694,35 +759,20 @@ impl Projects {
     }
 }
 
-fn load(
-    db: &Connection,
-    prefs: Option<&Connection>,
-    thread: Option<&str>,
-    all_local: bool,
-) -> SqlResult<Catalog> {
+fn load(db: &Connection, prefs: Option<&Connection>, thread: Option<&str>) -> SqlResult<Catalog> {
     let fields = columns(db, "threads")?;
     if !fields.contains("id") {
         return Err(rusqlite::Error::InvalidQuery);
     }
-    let identity = if all_local {
-        None
-    } else {
-        let Some(pair) = owner(db, &fields, thread)? else {
-            return Ok(Catalog {
-                account_required: true,
-                ..Catalog::default()
-            });
-        };
-        Some(pair)
+    let identity = workspace_owner(db, &fields, prefs, thread)?;
+    let threads = match identity.as_ref() {
+        Some(pair) => threads(db, &fields, pair)?,
+        None => Vec::new(),
     };
     let account = identity.as_ref().map(|pair| pair[0].as_str());
-    let settings = prefs
-        .and_then(|db| sidebar(db, account).ok())
-        .unwrap_or_default();
+    let mut settings = prefs.map(shared_sidebar).transpose()?.unwrap_or_default();
     let unassigned: HashSet<_> = strings(&settings["projectless-thread-ids"]).collect();
-    let threads = threads(db, &fields, identity.as_ref())?;
     let index = Projects::read(db, &settings, &threads, &unassigned)?;
-    let mut projects = index.ordered(&settings);
     let mut chats = Vec::with_capacity(threads.len());
     for thread in threads {
         let project = index.resolve(
@@ -736,6 +786,10 @@ fn load(
             .unwrap_or_default();
         chats.push(chat);
     }
+    if let Some(prefs) = prefs {
+        index.apply_layout(prefs, account, &mut settings)?;
+    }
+    let mut projects = index.ordered(&settings);
     if chats.iter().any(|chat| chat.project_id.is_empty()) {
         projects.push(Project {
             name: "无项目".into(),
@@ -745,7 +799,7 @@ fn load(
     Ok(Catalog {
         projects,
         chats,
-        account_required: false,
+        waiting_for_workspace: identity.is_none(),
     })
 }
 
@@ -882,8 +936,8 @@ mod tests {
             let prefs = routes(&[("target", saved)])?;
             let id = last_workspace(&db, &prefs)?;
             assert_eq!(id.as_deref(), Some(ANCHOR));
-            let data = load(&db, Some(&prefs), id.as_deref(), false)?;
-            assert!(!data.account_required);
+            let data = load(&db, Some(&prefs), None)?;
+            assert!(!data.waiting_for_workspace);
             assert_eq!(data.chats.len(), 5);
         }
         Ok(())
@@ -931,8 +985,8 @@ mod tests {
     #[test]
     fn native_projects_and_owner_scoped_chats() -> SqlResult<()> {
         let (db, prefs) = fixture()?;
-        let data = load(&db, Some(&prefs), Some(ANCHOR), false)?;
-        assert!(!data.account_required);
+        let data = load(&db, Some(&prefs), Some(ANCHOR))?;
+        assert!(!data.waiting_for_workspace);
         let order: Vec<_> = data
             .projects
             .iter()
@@ -961,27 +1015,102 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_ownership_requires_explicit_opt_in() -> SqlResult<()> {
+    fn ambiguous_owner_still_shows_local_projects_and_unambiguous_groups() -> SqlResult<()> {
         let (db, prefs) = fixture()?;
         for thread in [
             None,
             Some("not-an-id"),
             Some("00000000-0000-4000-8000-000000000007"),
         ] {
-            let locked = load(&db, Some(&prefs), thread, false)?;
-            assert!(
-                locked.account_required && locked.chats.is_empty() && locked.projects.is_empty()
-            );
+            let locked = load(&db, Some(&prefs), thread)?;
+            assert!(locked.waiting_for_workspace && locked.chats.is_empty());
+            assert_eq!(locked.projects.len(), 3);
+            assert_eq!(locked.projects[0].section_id, "pinned");
+            assert_eq!(locked.projects[1].section_id, "custom:x");
+            assert!(locked.projects[1].collapsed);
+            assert_eq!(locked.projects[2].section_id, "projects");
         }
-        let all = load(&db, Some(&prefs), None, true)?;
-        assert_eq!(all.chats.len(), 8);
-        assert!(!all
-            .projects
-            .iter()
-            .any(|p| p.section_id.starts_with("custom:")));
         assert_eq!(width(&prefs, || None)?, None);
         assert_eq!(width(&prefs, || Some("primary".into()))?, Some(342.25));
         assert_eq!(width(&prefs, || Some("secondary".into()))?, Some(513.0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_legacy_global_pin_cannot_hide_a_newer_local_section() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        prefs.execute_batch(
+            r#"PRAGMA query_only=OFF;
+            DELETE FROM settings WHERE key='unified-sidebar-pinned-order-v1';
+            INSERT INTO settings VALUES ('global','pinned-project-ids','["A","B","oldC"]');
+            PRAGMA query_only=ON;"#,
+        )?;
+        let data = load(&db, Some(&prefs), None)?;
+        assert_eq!(
+            data.projects
+                .iter()
+                .filter(|p| p.section_id == "pinned")
+                .count(),
+            1
+        );
+        assert_eq!(
+            data.projects
+                .iter()
+                .filter(|p| p.section_id == "custom:x")
+                .count(),
+            2
+        );
+        assert!(data.chats.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_keeps_project_groups_while_switching_chat_owners() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        let second = "00000000-0000-4000-8000-000000000006";
+        let original = load(&db, Some(&prefs), Some(ANCHOR))?;
+        prefs.execute_batch("PRAGMA query_only=OFF;")?;
+        prefs.execute(
+            "INSERT INTO settings VALUES('target','desktop-last-route-v1',?)",
+            [json!(format!("/local/{ANCHOR}")).to_string()],
+        )?;
+        assert_eq!(load(&db, Some(&prefs), None)?, original);
+        prefs.execute(
+            "UPDATE settings SET scope='other',value=? WHERE key='desktop-last-route-v1'",
+            [json!(format!("/local/{second}")).to_string()],
+        )?;
+        let switched = load(&db, Some(&prefs), Some(ANCHOR))?;
+        assert_eq!(switched.chats.len(), 1);
+        assert_eq!(switched.chats[0].id, second);
+        assert_eq!(&switched.projects[..3], &original.projects[..3]);
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_layouts_do_not_merge_and_stale_or_chat_only_sections_do_not_win() -> SqlResult<()>
+    {
+        let (db, prefs) = fixture()?;
+        prefs.execute_batch("PRAGMA query_only=OFF;")?;
+        for (key, conflict) in [
+            ("codex:thread:test", false),
+            ("codex:project:missing", false),
+            ("codex:project:A", true),
+        ] {
+            let alternate =
+                json!({"secondary":{"sections":[{"id":"y","name":"Other","itemKeys":[key]}]}});
+            prefs.execute("UPDATE settings SET value=? WHERE scope='other' AND key='sidebar-custom-sections-v3'",
+                [alternate.to_string()])?;
+            let unknown = load(&db, Some(&prefs), None)?;
+            assert!(unknown.chats.is_empty());
+            assert_eq!(
+                unknown.projects.iter().any(|p| p.section_id == "custom:x"),
+                !conflict
+            );
+            assert!(!unknown.projects.iter().any(|p| p.section_id == "custom:y"));
+            let known = load(&db, Some(&prefs), Some(ANCHOR))?;
+            assert!(known.projects.iter().any(|p| p.section_id == "custom:x"));
+            assert!(!known.projects.iter().any(|p| p.section_id == "custom:y"));
+        }
         Ok(())
     }
 
@@ -995,18 +1124,18 @@ mod tests {
             ('00000000-0000-4000-8000-000000000002','Next','d:/demo/APP',1700000000999,'one','user','cli',0),
             ('00000000-0000-4000-8000-000000000003','Hidden','D:/other',1700000001000,NULL,NULL,'cli',0);
             PRAGMA query_only=ON;")?;
-        let data = load(&db, None, None, false)?;
+        let data = load(&db, None, None)?;
         assert_eq!(data.chats.len(), 2);
         assert_eq!(data.chats[0].title, "Next");
         assert_eq!(data.chats[0].updated_at, 1700000000);
         assert_eq!(data.projects.len(), 1);
         assert_eq!(data.chats[0].project_id, data.chats[1].project_id);
-        assert!(load(&db, None, Some("invalid"), false)?.account_required);
+        assert!(load(&db, None, Some("invalid"))?.waiting_for_workspace);
         Ok(())
     }
 
     #[test]
-    fn legacy_schema_never_bypasses_consent() -> SqlResult<()> {
+    fn legacy_schema_shows_known_project_directories_without_leaking_chats() -> SqlResult<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at INTEGER,source TEXT,archived INTEGER);
             INSERT INTO threads VALUES
@@ -1018,11 +1147,10 @@ mod tests {
             INSERT INTO settings VALUES ('local-projects','{"key":{"name":"Legacy","rootPaths":["/demo"]}}'),
               ('sidebar-width','280.5');
             PRAGMA query_only=ON;"#)?;
-        assert!(load(&db, Some(&prefs), Some(ANCHOR), false)?.account_required);
-        let data = load(&db, Some(&prefs), None, true)?;
-        assert_eq!(data.chats.len(), 1);
+        let data = load(&db, Some(&prefs), None)?;
+        assert!(data.waiting_for_workspace && data.chats.is_empty());
         assert_eq!(data.projects[0].name, "Legacy");
-        assert_eq!(data.chats[0].project_id, "/demo");
+        assert_eq!(data.projects[0].id, "/demo");
         assert_eq!(width(&prefs, || panic!("no account needed"))?, Some(280.5));
         Ok(())
     }

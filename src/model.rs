@@ -109,7 +109,7 @@ impl State {
         }
         if !self.running.is_empty() {
             self.running.retain(|id| {
-                !data.account_required
+                !data.waiting_for_workspace
                     && data.chats.iter().any(|c| {
                         &c.id == id
                             && self
@@ -360,7 +360,7 @@ impl State {
         self.projects(ui);
         self.conversations(ui);
         self.show_picker(ui);
-        ui.set_account(self.catalog.account_required);
+        ui.set_waiting_for_workspace(self.catalog.waiting_for_workspace);
     }
     pub fn link(&self, kind: &str, key: &str) -> Result<String, &'static str> {
         if kind == "chat" {
