@@ -46,17 +46,23 @@ impl Host {
                 .unwrap_or(estimate)
                 .min(available);
             // The two window managers reserve different heights for native controls.
-            let (top, bottom) = if cfg!(windows) {
-                (self.titlebar + 118. * scale, (72. * scale).max(70.))
+            let (top, bottom_px) = if cfg!(windows) {
+                // On Windows the account row (46 DIPs) can have an invite
+                // row (48 DIPs) below it. Reserve both until UIA measures
+                // the actual footer. A smaller text setting must not clip it.
+                (
+                    self.titlebar + 118. * scale,
+                    ((46. + 48.) * scale.max(1.) * d).ceil(),
+                )
             } else {
-                (self.titlebar + 98. * scale, 46. * scale)
+                (self.titlebar + 98. * scale, (46. * scale * d).round())
             };
             let t = (top * d).round() as u32;
             Viewport {
                 x: self.x,
                 y: self.y + t as i32,
                 width: (w * d).floor() as u32,
-                height: self.height.saturating_sub(t + (bottom * d).round() as u32),
+                height: self.height.saturating_sub(t + bottom_px as u32),
             }
         };
         let min_h = if self.viewport.is_some() { 128. } else { 240. };
@@ -124,6 +130,32 @@ mod tests {
             assert!(!compact);
             assert_eq!(rect.width, expected);
             assert_eq!(crate::layout_label(&host, width.is_some()), description);
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_fallback_clears_both_native_footer_rows_at_fractional_dpi() {
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            let host = Host {
+                x: -2560,
+                y: -180,
+                width: 2560,
+                height: 1390,
+                dpi,
+                viewport: None,
+                titlebar: 32.,
+            };
+            for scale in [0.8, 1., 1.25] {
+                let (rect, compact) = host.layout(false, Some(447.), scale);
+                assert!(!compact);
+                let bottom = rect.y + rect.height as i32;
+                assert!(bottom <= host.y + 1390 - (94. * dpi * scale.max(1.)).ceil() as i32);
+                if dpi == 1.25 && scale == 1. {
+                    assert_eq!(bottom - host.y, 1272);
+                    assert_eq!(rect.height, 1084);
+                }
+            }
         }
     }
 

@@ -85,7 +85,7 @@ fn frame(hwnd: HWND) -> Option<RECT> {
     }
 }
 
-fn avatar_down(host: HWND, r: RECT, dpi: f64) -> bool {
+fn avatar_down(host: HWND, r: RECT, dpi: f64, pane: Viewport) -> bool {
     // Only inspect the held primary button over the client's own account
     // corner. Never register a keyboard/mouse hook or retain cursor positions.
     unsafe {
@@ -93,8 +93,8 @@ fn avatar_down(host: HWND, r: RECT, dpi: f64) -> bool {
         if GetForegroundWindow() != host
             || GetCursorPos(&mut p) == 0
             || p.x < r.left
-            || p.x >= r.left + (300.0 * dpi) as i32
-            || p.y < r.bottom - (70.0 * dpi) as i32
+            || p.x >= (pane.x + pane.width as i32).min(r.left + (300.0 * dpi) as i32)
+            || p.y < pane.y + pane.height as i32
             || p.y >= r.bottom
             || GetAncestor(WindowFromPoint(p), GA_ROOT) != host
         {
@@ -432,7 +432,7 @@ impl Native {
         Some(())
     }
 
-    pub fn sample(&mut self, saved_width: Option<f64>, _scale: f64) -> Option<Host> {
+    pub fn sample(&mut self, saved_width: Option<f64>, scale: f64) -> Option<Host> {
         if self.duplicate || self.panel.is_null() {
             return None;
         }
@@ -448,13 +448,7 @@ impl Native {
             self.avatar_held = false;
             return None;
         }
-        let held = avatar_down(client.hwnd, r, dpi);
-        if held && !self.avatar_held {
-            let _ = COMMAND.compare_exchange(0, 4, Ordering::Relaxed, Ordering::Relaxed);
-        }
-        self.avatar_held = held;
-        self.sampled_origin = (r.left, r.top);
-        Some(Host {
+        let host = Host {
             x: r.left,
             y: r.top,
             width: (r.right - r.left) as u32,
@@ -462,7 +456,17 @@ impl Native {
             dpi,
             titlebar: 32.0,
             viewport,
-        })
+        };
+        // Use the same boundary for the native account menu as for painting.
+        // A compact tab's center is never a valid estimate of the footer.
+        let (body, compact) = host.layout(false, saved_width, scale);
+        let held = !compact && avatar_down(client.hwnd, r, dpi, body);
+        if held && !self.avatar_held {
+            let _ = COMMAND.compare_exchange(0, 4, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        self.avatar_held = held;
+        self.sampled_origin = (r.left, r.top);
+        Some(host)
     }
 
     pub fn place(&mut self, x: i32, y: i32, w: u32, h: u32) {
@@ -862,6 +866,31 @@ mod geometry {
                 && r.right >= self.x + self.w - x
                 && r.top <= self.y + y
                 && r.bottom >= self.y + self.h - y
+        }
+
+        // Chromium omits ScrollPattern when all items fit. The sidebar body
+        // still ends at a fixed footer, which is a sibling of the navigation
+        // landmark. Require matching edges so a chat row or dialog can't
+        // masquerade as the footer. All coordinates are physical pixels.
+        fn docked(self, nav: RECT, mut body: RECT, footer: RECT) -> Option<Reading> {
+            let near = |a: i32, b: i32| a.abs_diff(b) as f64 <= 4. * self.dpi;
+            let aligned = |r: RECT| near(nav.left, r.left) && near(nav.right, r.right);
+            let bottom = self.y + self.h;
+            let margin = (bottom as f64 - footer.top as f64) / self.dpi;
+            if !aligned(footer)
+                || !aligned(body)
+                || !near(footer.bottom, bottom)
+                || !(32.0..=190.0).contains(&margin)
+                || !near(nav.bottom, footer.top)
+                || !near(body.bottom, nav.bottom)
+                || body.top as f64 - (nav.top as f64) < 16. * self.dpi
+            {
+                return None;
+            }
+            // UIA rounds the two rectangles independently, so they can
+            // overlap by a physical pixel at e.g. 125% display scaling.
+            body.bottom = body.bottom.min(nav.bottom).min(footer.top);
+            self.viewport(body, true)
         }
 
         fn viewport(self, r: RECT, navigation: bool) -> Option<Reading> {
@@ -1342,6 +1371,34 @@ mod geometry {
             self.remaining == 0 || self.request.when.elapsed() > Duration::from_millis(260)
         }
 
+        unsafe fn docked_sidebar(
+            &mut self,
+            node: &IUIAutomationElement,
+            nav: RECT,
+        ) -> Option<Reading> {
+            if self.expired() || self.remaining < 2 {
+                return None;
+            }
+            self.remaining -= 2;
+            let footer = self
+                .walker
+                .GetNextSiblingElementBuildCache(node, &self.cache)
+                .ok()?;
+            if footer.CachedIsOffscreen().ok()?.as_bool() {
+                return None;
+            }
+            let bounds = footer.CachedBoundingRectangle().ok()?;
+            let body = self
+                .walker
+                .GetLastChildElementBuildCache(node, &self.cache)
+                .ok()?;
+            if body.CachedIsOffscreen().ok()?.as_bool() {
+                return None;
+            }
+            self.request
+                .docked(nav, body.CachedBoundingRectangle().ok()?, bounds)
+        }
+
         unsafe fn visit(
             &mut self,
             node: &IUIAutomationElement,
@@ -1409,6 +1466,11 @@ mod geometry {
             }
             let navigation = navigation || role == Some(UIA_NavigationLandmarkTypeId);
             self.saw_navigation |= navigation;
+            if role == Some(UIA_NavigationLandmarkTypeId) {
+                if let Some(viewport) = self.docked_sidebar(node, bounds) {
+                    return Some(viewport);
+                }
+            }
             let kind = node.CachedControlType().ok()?;
             if ![
                 UIA_PaneControlTypeId,
@@ -1690,6 +1752,84 @@ mod geometry {
                 reader.cached(request).is_none(),
                 "explicit reveal or rebind clears hidden state"
             );
+        }
+
+        #[test]
+        fn account_and_invite_rows_bound_the_list_even_without_a_scroll_pattern() {
+            let req = Request {
+                x: -2560,
+                y: 0,
+                w: 2560,
+                h: 1390,
+                dpi: 1.25,
+                hint: Some(447.),
+                ..dialog_request()
+            };
+            let nav = RECT {
+                left: -2560,
+                right: -2001,
+                top: 45,
+                bottom: 1273,
+            };
+            let body = RECT { top: 188, ..nav };
+            let footer = RECT {
+                top: 1272,
+                bottom: 1390,
+                ..nav
+            };
+            // UIA reports a one-pixel overlap between two adjacent groups.
+            let measured = req.docked(nav, body, footer).unwrap();
+            assert!(matches!(measured, Reading::Measured(0, 188, 559, 1084)));
+            let mut reader = Reader::default();
+            reader.record(req, measured);
+            let view = reader
+                .cached(Request {
+                    x: 80,
+                    y: 32,
+                    ..req
+                })
+                .unwrap();
+            assert_eq!(view.y + view.height as i32, 32 + 1272);
+            // If the second row disappears, use the entire newly available area.
+            let single = RECT {
+                top: 1332,
+                ..footer
+            };
+            assert!(matches!(
+                req.docked(
+                    RECT {
+                        bottom: 1332,
+                        ..nav
+                    },
+                    RECT {
+                        bottom: 1332,
+                        ..body
+                    },
+                    single
+                ),
+                Some(Reading::Measured(0, 188, 559, 1144))
+            ));
+            assert!(req
+                .docked(
+                    nav,
+                    body,
+                    RECT {
+                        left: -2350,
+                        ..footer
+                    }
+                )
+                .is_none());
+            assert!(req
+                .docked(
+                    nav,
+                    body,
+                    RECT {
+                        bottom: 1320,
+                        ..footer
+                    }
+                )
+                .is_none());
+            assert!(req.docked(nav, nav, footer).is_none());
         }
 
         #[test]
