@@ -11,10 +11,63 @@ use std::{
 };
 
 pub const UNAVAILABLE: &str = "未找到可用的 Codex 归档服务，请检查桌面客户端。";
-const FAILED: &str = "归档未成功，可能有任务正在使用这条会话。请稍后重试。";
+const FAILED: &str = "Codex 拒绝了归档请求，请在原生客户端中核对会话。";
+const BUSY: &str = "客户端仍在占用该会话或子会话，请在原生窗口中归档。";
 const UNCERTAIN: &str = "没有收到归档结果，请刷新列表核对。";
 const TIMEOUT: Duration = Duration::from_secs(15);
-type Result<T> = std::result::Result<T, &'static str>;
+const RELEASE_WAIT: Duration = Duration::from_secs(70);
+
+#[derive(Debug, PartialEq)]
+enum Failure {
+    Writer(uuid::Uuid),
+    Report(String),
+}
+impl From<&str> for Failure {
+    fn from(s: &str) -> Self {
+        Self::Report(s.into())
+    }
+}
+type Result<T> = std::result::Result<T, Failure>;
+
+// Never expose a raw server error: it can include private paths or titles.
+fn rejection(error: &Value) -> Failure {
+    let code = error["code"].as_i64();
+    let reason = error["message"].as_str().unwrap_or("").to_ascii_lowercase();
+    if code == Some(-32600) {
+        if let Some(id) = reason
+            .strip_prefix("thread ")
+            .and_then(|s| s.strip_suffix(" already has an active writer"))
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        {
+            return Failure::Writer(id);
+        }
+    }
+    let message = if reason.contains("writer") || reason.contains("sharing violation") {
+        BUSY
+    } else if reason.contains("not found")
+        || reason.contains("no rollout")
+        || reason.contains("no such file")
+    {
+        "未找到该会话的本地记录，请刷新列表。"
+    } else if reason.contains("permission denied")
+        || reason.contains("access is denied")
+        || reason.contains("os error 5)")
+    {
+        "Codex 无法访问会话文件，请检查目录权限。"
+    } else if reason.contains("database is locked") || reason.contains("database is busy") {
+        "会话索引暂时被占用，请稍后重试。"
+    } else if code == Some(-32601) || reason.contains("unsupported") {
+        "当前 Codex 版本不支持此归档操作，请更新客户端。"
+    } else if reason.contains("metadata") || reason.contains("restore moved") {
+        "会话索引与文件可能不同步，请先在原生客户端核对。"
+    } else {
+        FAILED
+    };
+    match code {
+        Some(code) => Failure::Report(format!("{message}（{code}）")),
+        None => message.into(),
+    }
+}
 
 #[cfg(windows)]
 fn desktop_copy(bundled: &Path) -> Option<(std::path::PathBuf, std::fs::File)> {
@@ -63,7 +116,7 @@ fn desktop_copy(bundled: &Path) -> Option<(std::path::PathBuf, std::fs::File)> {
 
 fn start(bundled: &Path, home: &Path) -> Result<Child> {
     if !bundled.is_absolute() || !home.is_absolute() {
-        return Err(UNAVAILABLE);
+        return Err(UNAVAILABLE.into());
     }
     #[cfg(windows)]
     let copy = desktop_copy(bundled);
@@ -83,13 +136,13 @@ fn start(bundled: &Path, home: &Path) -> Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| UNAVAILABLE)
+        .map_err(|_| UNAVAILABLE.into())
 }
 
 fn send(out: &mut impl Write, message: Value) -> Result<()> {
     writeln!(out, "{message}")
         .and_then(|_| out.flush())
-        .map_err(|_| UNCERTAIN)
+        .map_err(|_| UNCERTAIN.into())
 }
 
 fn reply(reader: &mut impl BufRead, id: u64) -> Result<Value> {
@@ -100,17 +153,17 @@ fn reply(reader: &mut impl BufRead, id: u64) -> Result<Value> {
     loop {
         line.clear();
         if reader.take(MAX).read_until(b'\n', &mut line).is_err() || line.last() != Some(&b'\n') {
-            return Err(UNCERTAIN);
+            return Err(UNCERTAIN.into());
         }
         let mut response: Value = serde_json::from_slice(&line).map_err(|_| UNCERTAIN)?;
         if response["id"].as_u64() != Some(id) || response.get("method").is_some() {
             continue;
         }
-        if response.get("error").is_some() {
-            return Err(FAILED);
+        if let Some(error) = response.get("error") {
+            return Err(rejection(error));
         }
         if !response["result"].is_object() {
-            return Err(UNCERTAIN);
+            return Err(UNCERTAIN.into());
         }
         return Ok(response["result"].take());
     }
@@ -133,7 +186,7 @@ fn request(
         if Path::new(actual).canonicalize().map_err(|_| UNAVAILABLE)?
             != home.canonicalize().map_err(|_| UNAVAILABLE)?
         {
-            return Err(UNAVAILABLE);
+            return Err(UNAVAILABLE.into());
         }
     }
     send(output, json!({"method":"initialized","params":{}}))?;
@@ -146,9 +199,9 @@ fn request(
     Ok(())
 }
 
-// Called once per confirmed click on a worker thread. A blocked pipe must
+// Do one attempt on a worker thread. A blocked pipe must
 // not stall the UI or leave an app-server process running indefinitely.
-pub fn run(cli: &Path, target: catalog::Chat) -> Result<()> {
+fn attempt(cli: &Path, target: catalog::Chat) -> Result<()> {
     let home = catalog::home().ok_or(UNAVAILABLE)?;
     let mut child = start(cli, &home)?;
     let mut output = child.stdin.take().expect("piped stdin");
@@ -161,7 +214,7 @@ pub fn run(cli: &Path, target: catalog::Chat) -> Result<()> {
         let _ = tx.send(result);
         let _ = std::io::copy(&mut input, &mut std::io::sink());
     });
-    let result = rx.recv_timeout(TIMEOUT).unwrap_or(Err(UNCERTAIN));
+    let result = rx.recv_timeout(TIMEOUT).unwrap_or(Err(UNCERTAIN.into()));
     let until = Instant::now() + Duration::from_millis(1200);
     while !matches!(child.try_wait(), Ok(Some(_))) {
         if Instant::now() >= until {
@@ -179,6 +232,44 @@ pub fn run(cli: &Path, target: catalog::Chat) -> Result<()> {
     }
 }
 
+pub fn run(
+    cli: &Path,
+    target: catalog::Chat,
+    waiting: impl FnOnce(),
+) -> std::result::Result<(), String> {
+    let writer = match attempt(cli, target.clone()) {
+        Ok(()) => return Ok(()),
+        Err(Failure::Report(reason)) => return Err(reason),
+        Err(Failure::Writer(id)) => id,
+    };
+    // Only a positive, pre-write conflict is safe to retry. Wait for Codex to
+    // release its own marker. Never unlock, remove or edit a writer's files.
+    let marker = catalog::home()
+        .ok_or(UNAVAILABLE)?
+        .join("thread-writer-locks")
+        .join(format!("{writer}.lock"));
+    let deadline = Instant::now() + RELEASE_WAIT;
+    waiting();
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        if catalog::archived(&target.id) == Some(true) {
+            return Ok(());
+        }
+        if !marker.try_exists().map_err(|_| BUSY)? {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(BUSY.into());
+        }
+    }
+    // request() checks the same catalog entry, workspace and child activity
+    // again immediately before dispatch. Never replay an uncertain response.
+    attempt(cli, target).map_err(|e| match e {
+        Failure::Writer(_) => BUSY.into(),
+        Failure::Report(reason) => reason,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,15 +284,40 @@ mod tests {
         assert_eq!(reply(&mut text.as_bytes(), 2), Ok(json!({})));
         assert_eq!(
             reply(&mut &b"{\"id\":2,\"error\":{}}\n"[..], 2),
-            Err(FAILED)
+            Err(FAILED.into())
         );
         assert_eq!(
             reply(&mut &b"{\"id\":2,\"result\":{}}"[..], 2),
-            Err(UNCERTAIN)
+            Err(UNCERTAIN.into())
         );
         assert_eq!(
             reply(&mut &b"{\"id\":2,\"result\":null}\n"[..], 2),
-            Err(UNCERTAIN)
+            Err(UNCERTAIN.into())
         );
+    }
+    #[test]
+    fn only_explicit_writer_conflicts_are_retryable() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let msg = format!("thread {id} already has an active writer");
+        assert!(matches!(
+            rejection(&json!({"code":-32600,"message":msg})),
+            Failure::Writer(_)
+        ));
+        assert!(matches!(
+            rejection(&json!({"code":-32603,"message":msg})),
+            Failure::Report(_)
+        ));
+        assert!(matches!(
+            rejection(
+                &json!({"code":-32600,"message":"thread ../invalid already has an active writer"})
+            ),
+            Failure::Report(_)
+        ));
+        let Failure::Report(s) =
+            rejection(&json!({"code":-32600,"message":"no rollout found /private/path"}))
+        else {
+            panic!()
+        };
+        assert!(s.contains("未找到") && s.contains("-32600") && !s.contains("private"));
     }
 }

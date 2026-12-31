@@ -27,7 +27,8 @@ enum Update {
     Preferences(Theme, Option<f64>),
     Activity(u64, Option<HashSet<String>>),
     Catalog(Result<catalog::Catalog, String>),
-    Archived(String, Result<(), &'static str>),
+    ArchiveWaiting(String),
+    Archived(String, Result<(), String>),
 }
 
 struct Controller {
@@ -47,7 +48,6 @@ struct Controller {
     last_activity: Instant,
     pending_settings: bool,
     pending_catalog: bool,
-    confirming: Option<catalog::Chat>,
     discard_catalog: bool,
     next_host: Instant,
     next_login_check: Instant,
@@ -73,7 +73,6 @@ impl Controller {
             last_activity: Instant::now(),
             pending_settings: false,
             pending_catalog: false,
-            confirming: None,
             discard_catalog: false,
             next_host: Instant::now(),
             next_login_check: Instant::now(),
@@ -105,6 +104,13 @@ impl Controller {
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Update::ArchiveWaiting(id) => {
+                    if ui.get_archiving_id() == id.as_str() {
+                        ui.set_notice(
+                            "客户端仍占用会话。切换到其他会话后，分栏会等待释放并自动重试。".into(),
+                        );
+                    }
+                }
                 Update::Archived(id, result) => {
                     if ui.get_archiving_id() != id.as_str() {
                         continue;
@@ -118,7 +124,7 @@ impl Controller {
                                 ui.set_active_id("".into());
                             }
                             self.state.draw(ui);
-                            ui.set_notice("已归档，可在原生设置的「已归档聊天」中恢复。".into());
+                            ui.set_notice("".into());
                         }
                         Err(message) => ui.set_notice(message.into()),
                     }
@@ -174,15 +180,6 @@ impl Controller {
                                 self.state.today = now.date_naive();
                                 let old_auto = self.state.prefs.auto_colors.clone();
                                 self.state.apply_catalog(data);
-                                if self
-                                    .confirming
-                                    .as_ref()
-                                    .is_some_and(|chat| !self.state.catalog.chats.contains(chat))
-                                {
-                                    self.confirming = None;
-                                    ui.set_archive_title("".into());
-                                    ui.set_notice("会话已变化，请重新选择。".into());
-                                }
                                 self.catalog_revision = self.catalog_revision.wrapping_add(1);
                                 self.next_settings = Instant::now();
                                 if old_auto != self.state.prefs.auto_colors {
@@ -283,8 +280,6 @@ impl Controller {
         }
         let Some(host) = native.sample(self.sidebar, self.state.scale) else {
             if self.visible {
-                self.confirming = None;
-                ui.set_archive_title("".into());
                 native.hide();
                 ui.set_pause_indicators(true);
                 self.visible = false;
@@ -305,8 +300,6 @@ impl Controller {
             if compact {
                 self.state.picker.clear();
                 ui.set_picker_name("".into());
-                self.confirming = None;
-                ui.set_archive_title("".into());
             }
             ui.set_compact(compact);
         }
@@ -347,50 +340,37 @@ impl Controller {
         }
     }
 
-    fn confirm_archive(&mut self, ui: &Panel) {
-        ui.set_archive_title("".into());
-        let Some(target) = self.confirming.take() else {
-            return;
-        };
-        if self.state.archive_target(&target.id) != Some(&target) {
-            ui.set_notice("会话已变化或正在运行，请刷新后重试。".into());
+    fn archive(&mut self, ui: &Panel, id: &str) {
+        if !ui.get_archiving_id().is_empty() {
+            ui.set_notice("正在归档，请稍候。".into());
             return;
         }
-        let Some(cli) = self.native.as_ref().and_then(Native::archive_cli) else {
+        let Some(target) = self.state.archive_target(id).cloned() else {
+            return;
+        };
+        ui.set_notice("".into());
+        ui.set_archiving_id(id.into());
+        // The offscreen checks deliver synthetic completion events. They
+        // never start a service or touch the user's conversations.
+        let Some(native) = &self.native else { return };
+        let Some(cli) = native.archive_cli() else {
+            ui.set_archiving_id("".into());
             ui.set_notice(archive::UNAVAILABLE.into());
             return;
         };
         let id = target.id.clone();
-        ui.set_archiving_id(id.as_str().into());
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let _ = events.send(Update::Archived(id, archive::run(&cli, target)));
+            let result = archive::run(&cli, target, || {
+                let _ = events.send(Update::ArchiveWaiting(id.clone()));
+            });
+            let _ = events.send(Update::Archived(id, result));
         });
     }
 
     fn action(&mut self, ui: &Panel, kind: &str, id: &str) {
-        if self.confirming.is_some()
-            && !matches!(kind, "confirm-archive" | "cancel-archive" | "quit")
-        {
-            return;
-        }
         match kind {
-            "archive" => {
-                if !ui.get_archiving_id().is_empty() {
-                    ui.set_notice("正在归档，请稍候。".into());
-                    return;
-                }
-                if let Some(chat) = self.state.archive_target(id) {
-                    ui.set_notice("".into());
-                    ui.set_archive_title(chat.title.replace(['\n', '\r'], " ").into());
-                    self.confirming = Some(chat.clone());
-                }
-            }
-            "cancel-archive" => {
-                self.confirming = None;
-                ui.set_archive_title("".into());
-            }
-            "confirm-archive" => self.confirm_archive(ui),
+            "archive" => self.archive(ui, id),
             "palette" => {
                 self.state.picker = id.into();
                 self.state.show_picker(ui);
@@ -511,10 +491,7 @@ fn bind(ui: &Panel, controller: Rc<RefCell<Controller>>) {
     let weak = ui.as_weak();
     ui.on_hotkey(move |command| {
         let Some(ui) = weak.upgrade() else { return };
-        if !ui.get_picker_name().is_empty()
-            || !ui.get_archive_title().is_empty()
-            || ui.get_showing_projects()
-        {
+        if !ui.get_picker_name().is_empty() || ui.get_showing_projects() {
             return;
         }
         let rows = ui.get_sessions();
