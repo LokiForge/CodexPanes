@@ -204,21 +204,20 @@ export component Panel inherits Window {
                 height:min(root.head - 10px,36px*root.s);
                 y:(root.head - self.height)/2;
                 border-radius:8px;
-                background:root.p.all-ink.with-alpha(all-click.pressed ? 0.29 : all-click.has-hover ? 0.21 : root.p.dark ? 0.15 : 0.10);
-                border-width:1px; border-color:root.p.all-ink.with-alpha(root.p.dark ? 0.22 : 0.18);
+                background:all-click.pressed ? root.p.selected : all-click.has-hover ? root.p.hover : transparent;
                 accessible-role:button; accessible-label:"全部会话";
                 accessible-action-default=>{root.show-all();}
                 all-label := Text {
                     x:all-count.visible ? 12px : (parent.width - self.width)/2;
                     width:self.preferred-width; height:parent.height; vertical-alignment:center;
                     text:"全部"; font-size:min(17px,14px*root.s); font-weight:600;
-                    color:root.p.all-ink;
+                    color:root.p.ink;
                 }
                 all-count := Text {
                     width:self.preferred-width; height:parent.height; vertical-alignment:center;
                     x:parent.width - self.width - 10px;
                     visible:parent.width >= all-label.preferred-width + self.preferred-width + 30px;
-                    text:"\{root.total}"; font-size:min(15px,12px*root.s); color:root.p.all-ink;
+                    text:"\{root.total}"; font-size:min(15px,12px*root.s); color:root.p.muted;
                 }
                 all-click := TouchArea { mouse-cursor:pointer; clicked=>{root.show-all();} }
             }
