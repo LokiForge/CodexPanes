@@ -1,5 +1,5 @@
 //! Independent Slint tool window. Follow the client's immediate position in the
-//! desktop stack, without cross-process parenting, focus changes or input hooks.
+//! desktop stack. A short owner relationship protects thread-link activation.
 use super::{Host, Viewport};
 mod activation;
 use std::{
@@ -249,6 +249,9 @@ fn is_pinned(hwnd: HWND) -> bool {
 }
 
 fn stack(panel: HWND, client: HWND) -> Order {
+    if activation::protected(panel, client) {
+        return Order::Keep;
+    }
     let previous = unsafe { GetWindow(client, GW_HWNDPREV) };
     order(
         panel,
@@ -259,8 +262,7 @@ fn stack(panel: HWND, client: HWND) -> Order {
     )
 }
 
-// Change bands only when the host itself crossed the topmost boundary. In
-// particular, an unrelated pinned app above a normal host must not pin us.
+// Outside an owned-window handoff, normal placement follows the host's band.
 unsafe fn position(
     panel: HWND,
     client: HWND,
@@ -555,6 +557,7 @@ impl Native {
         if !url.starts_with("codex://threads/") || url.chars().any(char::is_control) {
             return false;
         }
+        activation::begin_open(self.panel);
         unsafe {
             let opened = ShellExecuteW(
                 null_mut(),
@@ -567,6 +570,8 @@ impl Native {
                 > 32;
             if opened {
                 activation::restore_if_front(self.panel);
+            } else {
+                activation::end_open(self.panel);
             }
             opened
         }
@@ -1803,9 +1808,61 @@ mod tests {
         }
     }
     const FLAGS: u32 = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+    // All fixture HWNDs share the desktop's z-order, including hidden ones.
+    static FIXTURE_STACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn guarded_pane_stays_above_repeated_client_raises_then_returns_to_normal() {
+        let _stack = FIXTURE_STACK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let host = Fixture::new();
+            let pane = Fixture::new();
+            pane.behind(HWND_TOP);
+            for _ in 0..2 {
+                assert!(activation::take_owner(pane.0, host.0));
+                assert!(!activation::take_owner(pane.0, host.0));
+                assert!(is_pinned(pane.0));
+                // The client promotes itself with SWP_NOMOVE | SWP_NOSIZE |
+                // SWP_NOACTIVATE. Our own placements use NOOWNERZORDER too.
+                for rank in [HWND_TOPMOST, HWND_TOP, HWND_NOTOPMOST] {
+                    assert_ne!(
+                        SetWindowPos(
+                            host.0,
+                            rank,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE
+                        ),
+                        0
+                    );
+                    let mut above = GetWindow(host.0, GW_HWNDPREV);
+                    while !above.is_null() && above != pane.0 {
+                        above = GetWindow(above, GW_HWNDPREV);
+                    }
+                    assert_eq!(above, pane.0);
+                    assert_eq!(GetWindow(pane.0, GW_OWNER), host.0);
+                }
+                activation::release_owner(pane.0, host.0);
+                assert!(GetWindow(pane.0, GW_OWNER).is_null());
+                assert!(!is_pinned(pane.0));
+            }
+            assert!(arrange(
+                pane.0,
+                host.0,
+                stack(pane.0, host.0),
+                zeroed(),
+                FLAGS
+            ));
+            assert!(!is_pinned(pane.0));
+            assert_eq!(IsWindowVisible(pane.0), 0);
+        }
+    }
 
     #[test]
     fn stale_predecessor_during_activation_is_retried_without_hiding() {
+        let _stack = FIXTURE_STACK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let cover = Fixture::new();
             let host = Fixture::new();
@@ -1825,6 +1882,7 @@ mod tests {
 
     #[test]
     fn synthetic_windows_restore_host_order_without_covering_a_third_window() {
+        let _stack = FIXTURE_STACK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let cover = Fixture::new();
             let host = Fixture::new();
