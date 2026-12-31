@@ -268,10 +268,12 @@ internal static class Checks
             owner.Show();
             pane.Show();
             pane.ApplyCatalog(snapshot);
+            verify(!pane.ShowInTaskbar,"no independent taskbar button on launch");
             var key=new WindowInteropHelper(owner).Handle;
             pane.PrepareMockOverlay(key);
             pane.UpdateLayout();
             verify(pane.Layout.IsVisible && pane.Title.Contains("浮层") && Math.Abs(pane.ActualWidth-440)<2,"owned overlay WPF layout");
+            verify(!pane.ShowInTaskbar && new WindowInteropHelper(pane).Owner==key,"overlay remains owned without a taskbar button");
             var scroll=Descendants(pane.Chats).OfType<ScrollViewer>().First();
             var bar=Descendants(scroll).OfType<System.Windows.Controls.Primitives.ScrollBar>().First();
             var handle=Descendants(bar).OfType<Border>().First(b=>b.Name=="Handle");
@@ -318,6 +320,7 @@ internal static class Checks
             pane.UpdateLayout();
             verify(pane.Mini.IsVisible && !pane.Layout.IsVisible && Math.Abs(pane.ActualWidth-38)<2 && Math.Abs(pane.ActualHeight-58)<2 &&
                    result==Navigation.Existing(snapshot.Chats[0].Id),"opt-in collapse after selected chat");
+            verify(!pane.ShowInTaskbar,"edge tab without taskbar button");
             var hostMiddle=owner.PointToScreen(new Point(0,owner.ActualHeight/2));
             var miniMiddle=pane.PointToScreen(new Point(0,pane.ActualHeight/2));
             verify(Math.Abs(hostMiddle.Y-miniMiddle.Y)<3 && Math.Abs(hostMiddle.X-miniMiddle.X)<3,$"left edge, vertical center: host={hostMiddle}, panel={miniMiddle}");
@@ -339,6 +342,7 @@ internal static class Checks
             pane.Mini.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             pane.Free.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             verify(pane.Layout.IsVisible && pane.Title=="Codex Panes" && pane.MinWidth==360,"release overlay");
+            verify(!pane.ShowInTaskbar,"detached window without taskbar button");
         }
         finally { pane.Close();owner.Close(); }
     }

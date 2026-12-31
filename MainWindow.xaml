@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="Codex Panes" Width="504" Height="800" MinWidth="360" MinHeight="360"
-        WindowStyle="None" ResizeMode="CanResizeWithGrip" WindowStartupLocation="Manual"
+        WindowStyle="None" ShowInTaskbar="False" ResizeMode="CanResizeWithGrip" WindowStartupLocation="Manual"
         Background="{DynamicResource Mid}" Foreground="{DynamicResource Ink}" FontSize="14"
         FontFamily="Segoe UI, Microsoft YaHei UI" Language="zh-CN"
         UseLayoutRounding="True" SnapsToDevicePixels="True"

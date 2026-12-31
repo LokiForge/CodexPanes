@@ -10,7 +10,7 @@
     <RootNamespace>CodexPanes</RootNamespace>
     <Product>Codex Panes</Product>
     <Description>Local Windows companion for Codex Desktop</Description>
-    <Version>1.1.9</Version>
+    <Version>1.1.10</Version>
     <DebugType>none</DebugType>
     <NuGetAudit>false</NuGetAudit>
     <DefaultItemExcludes>$(DefaultItemExcludes);PluginSource/**;Delivery/**;dist/**</DefaultItemExcludes>
