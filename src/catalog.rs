@@ -61,15 +61,24 @@ pub(crate) fn archive_ready(target: &Chat) -> Result<(), &'static str> {
         return Err(CHANGED);
     }
     let visible = read().map_err(|_| CHANGED)?;
-    if visible.waiting_for_workspace || !visible.chats.contains(target) {
-        return Err(CHANGED);
-    }
+    // A rename, updated_at change or project move need not invalidate a click.
+    // Resolve the current rollout in the freshly scoped catalog by stable ID.
+    let target = visible.archive_member(&target.id).ok_or(CHANGED)?;
     let db = open(&state_file(&home().ok_or(CHANGED)?), 250).map_err(|_| UNKNOWN)?;
     let keys = archive_keys(&db, target).map_err(|_| UNKNOWN)?;
     if !activity::read(&keys).ok_or(UNKNOWN)?.is_empty() {
         return Err("会话或子任务正在运行，结束后才能归档。");
     }
     Ok(())
+}
+
+impl Catalog {
+    fn archive_member(&self, id: &str) -> Option<&Chat> {
+        if self.waiting_for_workspace {
+            return None;
+        }
+        self.chats.iter().find(|c| c.id == id)
+    }
 }
 
 fn archive_keys(db: &Connection, target: &Chat) -> SqlResult<activity::Keys> {
@@ -869,6 +878,31 @@ mod tests {
     use serde_json::json;
 
     const ANCHOR: &str = "00000000-0000-4000-8000-000000000001";
+
+    #[test]
+    fn archive_resolves_latest_rollout_in_current_workspace_by_id() {
+        let mut visible = Catalog {
+            chats: vec![Chat {
+                id: ANCHOR.into(),
+                title: "new title".into(),
+                history_id: Some("latest".into()),
+                updated_at: 100,
+                ..Chat::default()
+            }],
+            ..Catalog::default()
+        };
+        assert_eq!(
+            visible
+                .archive_member(ANCHOR)
+                .unwrap()
+                .history_id
+                .as_deref(),
+            Some("latest")
+        );
+        assert!(visible.archive_member("new title").is_none());
+        visible.waiting_for_workspace = true;
+        assert!(visible.archive_member(ANCHOR).is_none());
+    }
 
     #[test]
     fn archive_checks_only_the_selected_tree_and_handles_duplicate_edges() -> SqlResult<()> {

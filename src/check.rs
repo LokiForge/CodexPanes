@@ -410,13 +410,12 @@ fn exercise(output: &Path) -> Check {
             && ui.get_active_id() == first.key,
         "duplicate click cannot open a pending row",
     )?;
-    let events = app.borrow().events.clone();
-    events.send(crate::Update::ArchiveWaiting(second.key.to_string()))?;
-    app.borrow_mut().poll(&ui);
+    action("chat", &second.key);
     require(
-        ui.get_notice().contains("占用"),
-        "active writer not explained",
+        ui.get_active_id() == first.key,
+        "pending row opened from keyboard",
     )?;
+    let events = app.borrow().events.clone();
     events.send(crate::Update::Archived(
         second.key.to_string(),
         Err("模拟失败".into()),
@@ -834,6 +833,16 @@ fn exercise(output: &Path) -> Check {
             && ui.get_active_id().is_empty()
             && !ui.get_sessions().iter().any(|r| r.key == second.key),
         "successful archive removes only its row",
+    )?;
+    let next = ui
+        .get_sessions()
+        .iter()
+        .find(|r| !r.running)
+        .ok_or("next archive target")?;
+    action("archive", &next.key);
+    require(
+        ui.get_archiving_id().is_empty(),
+        "double-click archived a second row",
     )?;
     action("dismiss", "");
     action("collapse", "");

@@ -108,11 +108,13 @@ export component ChatRow inherits Rectangle {
     in property <bool> selected;
     in property <bool> animate-running;
     in property <bool> archiving;
+    in property <bool> archive-pending;
     callback open();
     callback archive();
     property <float> s:p.scale;
     property <length> day-height:item.day==""?0px:29px*s;
     private property <length> ring-size:clamp(15px*s,14px,16px);
+    private property <length> status-width:clamp(52px*s,48px,65px);
     height:day-height + 68px*s;
     if root.item.day!="":Text {
         x:18px; y:0; height:root.day-height; width:parent.width - 26px; vertical-alignment:center;
@@ -120,7 +122,8 @@ export component ChatRow inherits Rectangle {
     }
     row := Rectangle {
         x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
-        property <bool> busy:root.item.running || root.archiving;
+        property <bool> pending:root.archiving;
+        property <bool> busy:root.item.running || pending;
         property <bool> hot:touch.has-hover || archive-area.has-hover;
         border-radius:8px; background:root.selected?root.p.selected:hot?root.p.hover:transparent;
         if root.selected: Rectangle {
@@ -129,12 +132,13 @@ export component ChatRow inherits Rectangle {
         }
         summary := Text {
             x:12px; y:10px*root.s; height:21px*root.s;
-            width:max(0px,parent.width - 24px - (row.busy ? root.ring-size + 7px : row.hot ? archive-area.width : 0px));
+            width:max(0px,parent.width - 24px - (row.pending ? root.status-width + 4px
+                : root.item.running ? root.ring-size + 7px : row.hot ? archive-area.width : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
-        if row.busy && root.animate-running: RunningArc {
-            width:root.ring-size; height:self.width; ink:root.archiving ? root.p.sub : root.p.accent;
+        if root.item.running && !row.pending && root.animate-running: RunningArc {
+            width:root.ring-size; height:self.width; ink:root.p.accent;
             x:parent.width - self.width - 12px;
             y:summary.y + (summary.height - self.height)/2;
         }
@@ -153,11 +157,24 @@ export component ChatRow inherits Rectangle {
             color:root.p.muted;
         }
         touch := TouchArea {
-            enabled:!root.archiving;
+            enabled:!row.pending;
             mouse-cursor:pointer; accessible-role:button;
             accessible-label:root.item.title+" "+root.item.project+" "+root.item.clock;
             accessible-description:root.archiving?"正在归档会话":root.item.running?"会话运行中":"";
-            clicked=>{if !root.archiving {root.open();}}
+            clicked=>{if !row.pending {root.open();}}
+        }
+        if row.pending: Rectangle {
+            width:root.status-width; height:clamp(22px*root.s,20px,26px);
+            x:parent.width - self.width - 9px;
+            y:summary.y + (summary.height - self.height)/2;
+            border-radius:self.height/2;
+            background:root.p.ink.with-alpha(0.07);
+            Text {
+                text:"归档中";
+                font-size:clamp(12px*root.s,11px,14px);
+                horizontal-alignment:center; vertical-alignment:center;
+                color:root.p.sub;
+            }
         }
         // Keep the hit target above the row even when entering from the right.
         // Only the glyph depends on hover, so the first click never falls through.
@@ -166,12 +183,13 @@ export component ChatRow inherits Rectangle {
             width:clamp(26px*root.s,22px,30px); height:self.width;
             x:parent.width - self.width - 6px;
             y:summary.y + (summary.height - self.height)/2;
-            mouse-cursor:pointer; accessible-role:button;
+            mouse-cursor:root.archive-pending ? default : pointer; accessible-role:button;
             accessible-label:"归档会话「"+root.item.title+"」";
-            accessible-action-default=>{if !row.busy {root.archive();}}
-            clicked=>{if !row.busy {root.archive();}}
+            accessible-action-default=>{if !row.busy && !root.archive-pending {root.archive();}}
+            clicked=>{if !row.busy && !root.archive-pending {root.archive();}}
             if row.hot: Rectangle {
                 border-radius:6px;
+                opacity:root.archive-pending ? 0.38 : 1;
                 background:archive-area.pressed ? root.p.ink.with-alpha(0.16)
                     : archive-area.has-hover ? root.p.ink.with-alpha(0.09) : transparent;
                 Icon {
