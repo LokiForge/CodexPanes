@@ -407,6 +407,15 @@ fn exercise(output: &Path) -> Check {
         "section filter changed the project list appearance",
     )?;
     preview(&window, output, "selected.png")?;
+    ui.set_active_id(third.key.clone());
+    click(&window, 348., 26.);
+    require(
+        ui.get_active_id().is_empty()
+            && ui.get_notice().is_empty()
+            && ui.get_filter_title() == studio.label
+            && !ui.get_searching(),
+        "new conversation in section view",
+    )?;
     click(&window, 218., 26.);
     require(
         ui.get_filter_title() == studio.label && ui.get_sessions().row_count() == 8,
@@ -453,6 +462,13 @@ fn exercise(output: &Path) -> Check {
             && ui.get_sessions().row_count() == 24,
         "All clears search and project scope together",
     )?;
+    ui.set_active_id(first.key.clone());
+    click(&window, 348., 26.);
+    require(
+        ui.get_active_id().is_empty() && ui.get_notice().is_empty() && !ui.get_searching(),
+        "new conversation in All view",
+    )?;
+    ui.set_active_id(first.key.clone());
     click(&window, 383., 26.);
     require(ui.get_searching(), "actual search icon click")?;
     ui.invoke_back();
@@ -632,7 +648,7 @@ fn exercise(output: &Path) -> Check {
     resize(210, 480);
     require(ui.get_filter_title() == long_name, "renamed project label")?;
     preview(&window, output, "narrow-long.png")?;
-    click(&window, 128., 26.);
+    click(&window, 139., 26.);
     require(ui.get_searching(), "long label blocks search")?;
     ui.invoke_back();
     {
@@ -681,6 +697,39 @@ fn exercise(output: &Path) -> Check {
         "filter lost when chats synced automatically",
     )?;
 
+    // Verify the toolbar and row dispatch different targets without opening
+    // a real conversation. Use the output directory as a valid local folder.
+    let dir = output.canonicalize()?.to_string_lossy().into_owned();
+    {
+        let mut c = app.borrow_mut();
+        let mut sample = c.state.catalog.clone();
+        sample.projects[0].id = dir.clone();
+        c.state.apply_catalog(sample);
+        c.state.draw(&ui);
+    }
+    ui.set_active_id(third.key.clone());
+    click(&window, 164., 107.);
+    require(
+        ui.get_active_id().is_empty()
+            && ui.get_notice().is_empty()
+            && ui.get_filter_title() == studio.label,
+        "new button on another project row",
+    )?;
+    click(&window, 76., 107.);
+    require(
+        ui.get_filter_title() == first.project,
+        "select a valid local folder",
+    )?;
+    ui.set_active_id(first.key.clone());
+    resize(210, 480);
+    click(&window, 111., 26.);
+    require(
+        ui.get_active_id().is_empty()
+            && ui.get_notice().is_empty()
+            && ui.get_filter_title() == first.project
+            && !ui.get_searching(),
+        "narrow new button targets selected project",
+    )?;
     action("collapse", "");
     require(app.borrow().user_fold, "collapse callback")?;
     ui.set_compact(true);
@@ -706,6 +755,7 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
                 "Activity, motion, completion, scope isolation and sorting passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
+                "New chat toolbar and project row actions in wide and narrow views passed\n",
                 "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, sixteen PNG previews\n"
             ))?;
             Ok(())

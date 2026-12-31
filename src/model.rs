@@ -373,14 +373,12 @@ impl State {
             }
             return Ok(format!("codex://threads/{id}"));
         }
-        let path = if key.is_empty() {
-            if let Filter::Project(id) = &self.filter {
-                id.as_str()
-            } else {
-                return Err("请先选择项目。");
-            }
-        } else {
-            key
+        // A row action always uses its own folder. The toolbar and shortcut
+        // defer to the native new-chat screen when no folder is selected.
+        let path = match (&self.filter, key) {
+            (Filter::Project(id), "") if !id.is_empty() => id.as_str(),
+            (_, "") => return Ok("codex://threads/new".to_owned()),
+            (_, path) => path,
         };
         if !self.catalog.projects.iter().any(|p| p.id == path)
             || !std::path::Path::new(path).is_absolute()
@@ -392,5 +390,43 @@ impl State {
             "codex://threads/new?path={}",
             utf8_percent_encode(path, NON_ALPHANUMERIC)
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_chat_targets_the_selected_folder_or_native_default() {
+        let mut state = State::new(
+            Preferences::default(),
+            crate::appearance::Theme::default().palette(true),
+        );
+        for filter in [
+            Filter::All,
+            Filter::Section("projects".into()),
+            Filter::Project(String::new()),
+        ] {
+            state.filter = filter;
+            assert_eq!(state.link("new", "").unwrap(), "codex://threads/new");
+        }
+        let dir = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        state.catalog.projects.push(Project {
+            id: dir.clone(),
+            ..Project::default()
+        });
+        let link = format!(
+            "codex://threads/new?path={}",
+            utf8_percent_encode(&dir, NON_ALPHANUMERIC)
+        );
+        state.filter = Filter::Project(dir.clone());
+        assert_eq!(state.link("new", "").unwrap(), link);
+        state.filter = Filter::Project("missing".into());
+        assert!(state.link("new", "").is_err());
+        assert_eq!(state.link("new", &dir).unwrap(), link);
     }
 }

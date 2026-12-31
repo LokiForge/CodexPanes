@@ -291,6 +291,8 @@ impl Controller {
                 }
                 if kind == "chat" {
                     ui.set_active_id(id.into());
+                } else {
+                    ui.set_active_id("".into());
                 }
                 self.next_catalog = Instant::now() + Duration::from_secs(1);
             }
