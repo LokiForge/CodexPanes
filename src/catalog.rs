@@ -711,23 +711,27 @@ impl Projects {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let pins = &settings["unified-sidebar-pinned-order-v1"];
-        if pins.is_array() {
-            for index in project_keys(pins).filter_map(show_index) {
+        // Membership and display order are separate. The scoped order can be
+        // empty, mention just chats, or omit a recently pinned local project.
+        // Resolve both lists to project indices before comparing legacy IDs.
+        let membership = &settings["pinned-project-ids"];
+        let pinned: Vec<_> = strings(membership).filter_map(show_index).collect();
+        let order = project_keys(&settings["unified-sidebar-pinned-order-v1"]);
+        for index in order.filter_map(show_index) {
+            if !membership.is_array() || pinned.contains(&index) {
                 show(index, "pinned", "已置顶");
             }
-        } else {
-            // Legacy global pins can be older than native section membership.
-            let grouped: HashSet<_> = sections
-                .iter()
-                .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
-                .flat_map(|s| project_keys(&s["itemKeys"]))
-                .filter_map(show_index)
-                .collect();
-            for index in strings(&settings["pinned-project-ids"]).filter_map(show_index) {
-                if !grouped.contains(&index) {
-                    show(index, "pinned", "已置顶");
-                }
+        }
+        // An old global pin alone must not steal an explicitly grouped item.
+        let grouped: HashSet<_> = sections
+            .iter()
+            .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
+            .flat_map(|s| project_keys(&s["itemKeys"]))
+            .filter_map(show_index)
+            .collect();
+        for index in pinned {
+            if !grouped.contains(&index) {
+                show(index, "pinned", "已置顶");
             }
         }
         let section_ids = sections.iter().filter_map(|v| v["id"].as_str());
@@ -1033,6 +1037,48 @@ mod tests {
         assert_eq!(width(&prefs, || None)?, None);
         assert_eq!(width(&prefs, || Some("primary".into()))?, Some(342.25));
         assert_eq!(width(&prefs, || Some("secondary".into()))?, Some(513.0));
+        Ok(())
+    }
+
+    #[test]
+    fn pinned_projects_survive_empty_chat_only_and_partial_orders() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        prefs.execute_batch(r#"PRAGMA query_only=OFF;
+            INSERT INTO settings VALUES ('global','pinned-project-ids','["A","oldC","C"]');
+            UPDATE settings SET value='{"primary":{"sections":[{"id":"x","name":"Custom","itemKeys":["codex:project:oldB"]}]}}'
+            WHERE key='sidebar-custom-sections-v3' AND scope='target';"#)?;
+        for (order, expected) in [
+            (json!([]), ["/example/a", "/pinned"]),
+            (json!(["codex:thread:test"]), ["/example/a", "/pinned"]),
+            (
+                json!(["codex:project:C", "codex:project:missing"]),
+                ["/pinned", "/example/a"],
+            ),
+            (
+                json!(["codex:project:oldC", "codex:project:C", "codex:project:A"]),
+                ["/pinned", "/example/a"],
+            ),
+        ] {
+            prefs.execute("UPDATE settings SET value=? WHERE scope='target' AND key='unified-sidebar-pinned-order-v1'",
+                [order.to_string()])?;
+            for thread in [None, Some(ANCHOR)] {
+                let data = load(&db, Some(&prefs), thread)?;
+                let pinned: Vec<_> = data
+                    .projects
+                    .iter()
+                    .filter(|p| p.section_id == "pinned")
+                    .map(|p| p.id.as_str())
+                    .collect();
+                assert_eq!(pinned, expected);
+                assert_eq!(data.projects[2].section_id, "custom:x");
+            }
+        }
+        prefs.execute(
+            "UPDATE settings SET value='[]' WHERE key='pinned-project-ids'",
+            [],
+        )?;
+        let data = load(&db, Some(&prefs), Some(ANCHOR))?;
+        assert!(data.projects.iter().all(|p| p.section_id != "pinned"));
         Ok(())
     }
 
