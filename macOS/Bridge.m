@@ -21,11 +21,12 @@ typedef struct {
 typedef struct {
     CPRect frame, sidebar;
     double titlebar;
-    uint8_t measured;
+    uint8_t measured, hostActive;
 } CPReading;
 
 _Static_assert(sizeof(CPRect) == 16 && sizeof(CPReading) == 48, "Unexpected Rust bridge layout");
 _Static_assert(offsetof(CPReading, measured) == 40, "Unexpected sidebar flag offset");
+_Static_assert(offsetof(CPReading, hostActive) == 41, "Unexpected host focus offset");
 
 // Round inward. In particular, leave the native sidebar resize handle exposed.
 static CPRect CPPoints(CGRect rect) {
@@ -483,6 +484,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     if (_covered || _measurement.kind == CPHidden) return NO;
 
     *reading = (CPReading){0};
+    reading->hostActive = front.processIdentifier == _host.processIdentifier;
     reading->frame = CPPoints(frame);
     reading->titlebar = [NSWindow frameRectForContentRect:NSZeroRect
                                                styleMask:NSWindowStyleMaskTitled].size.height;

@@ -292,6 +292,26 @@ fn exercise(output: &Path) -> Check {
         accent = "#0169cc"
     "##;
     let theme = Theme::parse(colors.as_bytes())?;
+    #[cfg(target_os = "macos")]
+    {
+        let translucent = colors.replace("opaqueWindows = true", "opaqueWindows = false");
+        let mut controller = app.borrow_mut();
+        controller.state.palette = Theme::parse(translucent.as_bytes())?.palette(true);
+        controller.state.draw(&ui);
+        let rows = ui.get_sessions();
+        for (active, gray) in [(true, 28u8), (false, 22), (true, 28), (false, 22)] {
+            controller.state.set_host_active(&ui, active);
+            let pixels = frame(&window)?;
+            require(
+                pixels.as_bytes()[..3] == [gray; 3],
+                "macOS sidebar background on focus change",
+            )?;
+            require(
+                ui.get_sessions() == rows && ui.get_active_id() == first.key,
+                "macOS focus change replaced the session list or selection",
+            )?;
+        }
+    }
     for (palette, name) in [
         (Theme::default().palette(true), "docked.png"),
         (theme.palette(false), "light.png"),

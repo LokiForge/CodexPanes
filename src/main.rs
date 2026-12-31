@@ -253,6 +253,8 @@ impl Controller {
             self.next_host = now + Duration::from_millis(delay);
             return;
         };
+        #[cfg(target_os = "macos")]
+        self.state.set_host_active(ui, native.host_active);
         let (target, compact) = host.layout(self.user_fold, self.sidebar, self.state.scale);
         if !self.visible || ui.get_compact() != compact {
             ui.set_pause_indicators(compact);

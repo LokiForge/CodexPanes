@@ -56,6 +56,7 @@ pub struct State {
     running: HashSet<String>,
     pub filter: Filter,
     pub palette: ThemeColors,
+    host_active: bool,
     pub picker: String,
     pub scale: f64,
     pub today: NaiveDate,
@@ -70,6 +71,7 @@ impl State {
         Self {
             prefs,
             palette,
+            host_active: false,
             catalog: Catalog::default(),
             running: HashSet::new(),
             filter: Filter::All,
@@ -183,8 +185,18 @@ impl State {
         }
         self.picker.clear();
     }
+    #[cfg(target_os = "macos")]
+    pub fn set_host_active(&mut self, ui: &Panel, active: bool) {
+        if self.host_active != active {
+            self.host_active = active;
+            // Keep the row models alive across mouse-down and mouse-up.
+            if self.palette.host_bg != self.palette.bg {
+                self.palette_to_ui(ui);
+            }
+        }
+    }
     pub fn palette_to_ui(&self, ui: &Panel) {
-        let p = &self.palette;
+        let p = self.palette.for_host(self.host_active);
         ui.set_p(crate::Palette {
             bg: color(p.bg),
             ink: color(p.ink),

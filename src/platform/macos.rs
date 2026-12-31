@@ -20,10 +20,14 @@ struct Reading {
     sidebar: Rect,
     titlebar: f64,
     measured: u8,
+    host_active: u8,
 }
 
-const _: () =
-    assert!(std::mem::size_of::<Reading>() == 48 && std::mem::offset_of!(Reading, measured) == 40);
+const _: () = assert!(
+    std::mem::size_of::<Reading>() == 48
+        && std::mem::offset_of!(Reading, measured) == 40
+        && std::mem::offset_of!(Reading, host_active) == 41
+);
 
 extern "C" {
     fn cp_macos_new(view: *mut c_void) -> *mut c_void;
@@ -58,13 +62,17 @@ pub fn old_preferences() -> Option<String> {
 pub struct Native {
     // Retained by cp_macos_new. The bridge references the winit window weakly.
     owner: *mut c_void,
+    pub host_active: bool,
 }
 
 impl Native {
     /// Call on the UI thread with the NSView from winit's AppKit window handle.
     pub fn new(handle: usize) -> Self {
         let owner = unsafe { cp_macos_new(handle as *mut c_void) };
-        Self { owner }
+        Self {
+            owner,
+            host_active: false,
+        }
     }
 
     pub fn sample(&mut self, _saved_width: Option<f64>, _scale: f64) -> Option<Host> {
@@ -72,6 +80,7 @@ impl Native {
         if unsafe { cp_macos_sample(self.owner, &mut data) } == 0 {
             return None;
         }
+        self.host_active = data.host_active != 0;
         // No AX reading yet: shared layout uses saved_width and scale instead.
         let viewport = (data.measured != 0).then_some(Viewport {
             x: data.sidebar.x,
