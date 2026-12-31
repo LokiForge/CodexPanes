@@ -33,11 +33,13 @@ extern "C" {
     fn cp_macos_request_access();
     fn cp_macos_system_dark() -> u8;
     fn cp_macos_action(owner: *mut c_void) -> u8;
+    fn cp_macos_autostart() -> u8;
+    fn cp_macos_set_autostart(enable: u8, error_code: *mut i64) -> u8;
     fn cp_macos_old_preferences() -> *mut c_char;
     fn cp_macos_free_preferences(data: *mut c_char);
 }
 
-/// Read the six legacy settings only when the shared JSON file is absent.
+/// Read legacy display preferences only when the shared JSON file is absent.
 pub fn old_preferences() -> Option<String> {
     let data = unsafe { cp_macos_old_preferences() };
     if data.is_null() {
@@ -120,6 +122,21 @@ impl Native {
 
     pub fn action(&mut self) -> u8 {
         unsafe { cp_macos_action(self.owner) }
+    }
+
+    pub fn autostart(&self) -> bool {
+        unsafe { cp_macos_autostart() != 0 }
+    }
+
+    pub fn set_autostart(&mut self, enable: bool) -> Result<(), String> {
+        let mut code = 0;
+        match unsafe { cp_macos_set_autostart(u8::from(enable), &mut code) } {
+            0 => Ok(()),
+            1 => Err("请在「系统设置 → 通用 → 登录项」允许 Codex Panes。".into()),
+            2 => Err("请先将 CodexPanes.app 放入「应用程序」并从那里启动。".into()),
+            _ if code != 0 => Err(format!("无法更改登录项，请检查系统设置（错误 {code}）。")),
+            _ => Err("无法确认登录项状态，请在系统设置中检查 Codex Panes。".into()),
+        }
     }
 }
 

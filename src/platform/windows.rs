@@ -1,5 +1,5 @@
-//! Windows integration. The Slint window stays independent of the client: it is
-//! never parented to another process and never promoted to global topmost.
+//! Independent Slint tool window. Follow the client's immediate position in the
+//! desktop stack, without cross-process parenting, focus changes or input hooks.
 use super::{Host, Viewport};
 use std::{
     mem::{size_of, zeroed},
@@ -34,14 +34,10 @@ fn pid(hwnd: HWND) -> u32 {
     id
 }
 
-// A Store package identity survives app version changes. The command-line
-// executable and unrelated windows with a similar caption are not candidates.
-fn is_desktop(id: u32) -> bool {
+// A Store package identity survives app version changes. Hold this process's
+// read-only handle so PID/HWND reuse after a client restart cannot pass a check.
+fn is_desktop(process: HANDLE) -> bool {
     unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
-        if process.is_null() {
-            return false;
-        }
         let mut family = [0u16; 256];
         let mut size = family.len() as u32;
         let mut image = [0u16; 1024];
@@ -49,7 +45,6 @@ fn is_desktop(id: u32) -> bool {
         let ok = GetPackageFamilyName(process, &mut size, family.as_mut_ptr()) == 0
             && String::from_utf16_lossy(&family).starts_with("OpenAI.Codex_")
             && QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut len) != 0;
-        CloseHandle(process);
         ok && String::from_utf16_lossy(&image[..len as usize])
             .rsplit('\\')
             .next()
@@ -113,44 +108,195 @@ fn avatar_down(host: HWND, r: RECT, dpi: f64) -> bool {
     }
 }
 
-fn client_window(hwnd: HWND, process: u32) -> bool {
+fn main_surface(hwnd: HWND) -> bool {
     unsafe {
-        let required = WS_THICKFRAME | WS_MAXIMIZEBOX;
-        IsWindowVisible(hwnd) != 0
-            && IsIconic(hwnd) == 0
-            && GetWindowLongW(hwnd, GWL_STYLE) as u32 & required == required
-            && GetWindow(hwnd, GW_OWNER).is_null()
-            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
-            && process != GetCurrentProcessId()
-            && is_desktop(process)
-            && frame(hwnd).is_some()
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ext = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        // Chromium can drop the sizing frame when maximized or full-screen.
+        if style & WS_CHILD != 0
+            || ext & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0
+            || !GetWindow(hwnd, GW_OWNER).is_null()
+            || IsWindowVisible(hwnd) == 0
+            || IsIconic(hwnd) != 0
+            || IsWindowEnabled(hwnd) == 0
+        {
+            return false;
+        }
+        if style & (WS_THICKFRAME | WS_MAXIMIZEBOX) != 0 || IsZoomed(hwnd) != 0 {
+            return true;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
+        n > 0 && String::from_utf16_lossy(&class[..n as usize]) == "Chrome_WidgetWin_1"
     }
 }
 
-// On launch or when activated from the tray, our window can be foreground
-// before we have seen the client. Find the first matching visible window in
-// Z order. Never change any other process's activation or window state.
-fn find_client() -> Option<(HWND, u32)> {
-    unsafe {
-        let mut current = GetTopWindow(null_mut());
-        for _ in 0..1024 {
-            if current.is_null() {
-                break;
-            }
-            let process = pid(current);
-            if client_window(current, process) {
-                return Some((current, process));
-            }
-            current = GetWindow(current, GW_HWNDNEXT);
+struct Client {
+    hwnd: HWND,
+    pid: u32,
+    thread: u32,
+    process: HANDLE,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.process);
         }
-        None
     }
+}
+
+impl Client {
+    fn identify(hwnd: HWND) -> Option<Self> {
+        if hwnd.is_null() || !main_surface(hwnd) {
+            return None;
+        }
+        unsafe {
+            let mut pid = 0;
+            let thread = GetWindowThreadProcessId(hwnd, &mut pid);
+            if thread == 0 || pid == GetCurrentProcessId() {
+                return None;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let client = Self {
+                hwnd,
+                pid,
+                thread,
+                process,
+            };
+            if !is_desktop(process) || client.bounds().is_none() {
+                return None;
+            }
+            Some(client)
+        }
+    }
+
+    fn bounds(&self) -> Option<(RECT, u32)> {
+        unsafe {
+            let mut pid = 0;
+            let mut status = 0;
+            if GetWindowThreadProcessId(self.hwnd, &mut pid) != self.thread
+                || pid != self.pid
+                || GetExitCodeProcess(self.process, &mut status) == 0
+                || status != STILL_ACTIVE as u32
+                || !main_surface(self.hwnd)
+            {
+                return None;
+            }
+            let frame = frame(self.hwnd)?;
+            let dpi = GetDpiForWindow(self.hwnd);
+            let scale = dpi as f64 / 96.;
+            // Omit small dialogs / assistant popovers without relying on titles.
+            (dpi != 0
+                && (frame.right - frame.left) as f64 >= 400. * scale
+                && (frame.bottom - frame.top) as f64 >= 280. * scale)
+                .then_some((frame, dpi))
+        }
+    }
+}
+
+fn find_client() -> Option<Client> {
+    unsafe extern "system" fn visit(hwnd: HWND, state: LPARAM) -> i32 {
+        if let Some(client) = Client::identify(hwnd) {
+            // EnumWindows is synchronous. This stack slot outlives the callback.
+            *(state as *mut Option<Client>) = Some(client);
+            return 0;
+        }
+        1
+    }
+    let mut found: Option<Client> = None;
+    unsafe {
+        EnumWindows(Some(visit), (&mut found as *mut Option<Client>) as LPARAM);
+    }
+    found
+}
+
+// The window immediately preceding Codex is the one we must insert *after*.
+// This puts the panel above the client but below unrelated apps, even when the
+// client is visible in the background on another monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Order {
+    Keep,
+    AboveNormal,
+    AbovePinned,
+    After(HWND),
+}
+
+fn order(
+    panel: HWND,
+    previous: HWND,
+    pinned: bool,
+    pane_pinned: bool,
+    previous_pinned: bool,
+) -> Order {
+    if previous == panel && pinned == pane_pinned {
+        Order::Keep
+    } else if !previous.is_null() && previous != panel && previous_pinned == pinned {
+        Order::After(previous)
+    } else if pinned {
+        Order::AbovePinned
+    } else {
+        Order::AboveNormal
+    }
+}
+
+fn is_pinned(hwnd: HWND) -> bool {
+    !hwnd.is_null() && unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+fn stack(panel: HWND, client: HWND) -> Order {
+    let previous = unsafe { GetWindow(client, GW_HWNDPREV) };
+    order(
+        panel,
+        previous,
+        is_pinned(client),
+        is_pinned(panel),
+        is_pinned(previous),
+    )
+}
+
+// Change bands only when the host itself crossed the topmost boundary. In
+// particular, an unrelated pinned app above a normal host must not pin us.
+unsafe fn position(
+    panel: HWND,
+    client: HWND,
+    placement: Order,
+    rect: RECT,
+    mut flags: u32,
+) -> bool {
+    let after = match placement {
+        Order::Keep => {
+            flags |= SWP_NOZORDER;
+            null_mut()
+        }
+        Order::AboveNormal if is_pinned(panel) => HWND_NOTOPMOST,
+        Order::AboveNormal => HWND_TOP,
+        Order::AbovePinned => HWND_TOPMOST,
+        Order::After(prev) => {
+            if IsWindow(prev) == 0 || is_pinned(prev) != is_pinned(client) {
+                return false;
+            }
+            prev
+        }
+    };
+    SetWindowPos(
+        panel,
+        after,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        flags,
+    ) != 0
 }
 
 pub struct Native {
     panel: HWND,
-    host: HWND,
-    host_pid: u32,
+    client: Option<Client>,
+    sampled_origin: (i32, i32),
     checked: Option<(usize, u32, Instant)>,
     lookup: Option<Instant>,
     avatar_held: bool,
@@ -196,8 +342,8 @@ impl Native {
             }
             Self {
                 panel,
-                host: null_mut(),
-                host_pid: 0,
+                client: None,
+                sampled_origin: (0, 0),
                 checked: None,
                 lookup: None,
                 avatar_held: false,
@@ -209,140 +355,174 @@ impl Native {
         }
     }
 
+    pub fn autostart(&self) -> bool {
+        super::startup::enabled()
+    }
+
+    pub fn set_autostart(&mut self, enable: bool) -> Result<(), String> {
+        super::startup::set_enabled(enable)
+    }
+
+    /// User-initiated expansion, including a second invocation of the portable EXE.
+    /// Never activate or restore a different process's window.
+    pub fn reveal(&mut self) {
+        self.checked = None;
+        self.lookup = None;
+        self.reader.reset();
+    }
+
+    fn select_client(&mut self, front: HWND) -> Option<()> {
+        if self.client.as_ref().is_some_and(|c| c.bounds().is_none()) {
+            self.client = None;
+            self.checked = None;
+            self.lookup = None;
+            self.reader.reset();
+            self.avatar_held = false;
+        }
+        // A foreground Codex window always wins, including a second window
+        // belonging to the same process. Other apps do not cancel the binding.
+        if self.client.as_ref().is_some_and(|c| c.hwnd == front) {
+            return Some(());
+        }
+        let process = pid(front);
+        let own = process == unsafe { GetCurrentProcessId() };
+        let recently_checked = self.checked.is_some_and(|(w, p, time)| {
+            w == front as usize && p == process && time.elapsed() < Duration::from_millis(750)
+        });
+        if !own && !recently_checked {
+            if let Some(client) = Client::identify(front) {
+                self.client = Some(client);
+                self.checked = None;
+                self.reader.reset();
+                self.avatar_held = false;
+                return Some(());
+            }
+            self.checked = Some((front as usize, process, Instant::now()));
+        }
+        if self.client.is_none() {
+            if self
+                .lookup
+                .is_some_and(|time| time.elapsed() < Duration::from_millis(800))
+            {
+                return None;
+            }
+            self.lookup = Some(Instant::now());
+            self.client = Some(find_client()?);
+        }
+        Some(())
+    }
+
     pub fn sample(&mut self, saved_width: Option<f64>, _scale: f64) -> Option<Host> {
         if self.duplicate || self.panel.is_null() {
             return None;
         }
-        unsafe {
-            let front = GetForegroundWindow();
-            if front.is_null() {
-                return None;
-            }
-            let front_pid = pid(front);
-            if front_pid == GetCurrentProcessId() {
-                if self.host.is_null()
-                    || pid(self.host) != self.host_pid
-                    || frame(self.host).is_none()
-                {
-                    if self
-                        .lookup
-                        .is_some_and(|start| start.elapsed() < Duration::from_secs(1))
-                    {
-                        return None;
-                    }
-                    self.lookup = Some(Instant::now());
-                    (self.host, self.host_pid) = find_client()?;
-                }
-            } else if front != self.host || front_pid != self.host_pid {
-                if self.checked.is_some_and(|(w, p, time)| {
-                    w == front as usize
-                        && p == front_pid
-                        && time.elapsed() < Duration::from_millis(750)
-                }) {
-                    return None;
-                }
-                if !client_window(front, front_pid) {
-                    self.checked = Some((front as usize, front_pid, Instant::now()));
-                    return None;
-                }
-                self.checked = None;
-                self.host = front;
-                self.host_pid = front_pid;
-            }
-            if self.host.is_null() || pid(self.host) != self.host_pid {
-                return None;
-            }
-            let r = frame(self.host)?;
-            let dots = GetDpiForWindow(self.host);
-            if dots == 0 {
-                return None;
-            }
-            let dpi = dots as f64 / 96.0;
-            let held = avatar_down(self.host, r, dpi);
-            if held && !self.avatar_held {
-                let _ = COMMAND.compare_exchange(0, 4, Ordering::Relaxed, Ordering::Relaxed);
-            }
-            self.avatar_held = held;
-            let request = geometry::Request::new(self.host, self.host_pid, r, dots, saved_width);
-            let viewport = self.reader.sample(request)?;
-            Some(Host {
-                x: r.left,
-                y: r.top,
-                width: (r.right - r.left) as u32,
-                height: (r.bottom - r.top) as u32,
-                dpi,
-                titlebar: 32.0,
-                access: true,
-                viewport,
-            })
+        self.select_client(unsafe { GetForegroundWindow() })?;
+        let client = self.client.as_ref()?;
+        let (r, dots) = client.bounds()?;
+        let dpi = dots as f64 / 96.;
+        let held = avatar_down(client.hwnd, r, dpi);
+        if held && !self.avatar_held {
+            let _ = COMMAND.compare_exchange(0, 4, Ordering::Relaxed, Ordering::Relaxed);
         }
+        self.avatar_held = held;
+        let request = geometry::Request::new(client.hwnd, client.pid, r, dots, saved_width);
+        let viewport = self.reader.sample(request);
+        self.sampled_origin = (r.left, r.top);
+        Some(Host {
+            x: r.left,
+            y: r.top,
+            width: (r.right - r.left) as u32,
+            height: (r.bottom - r.top) as u32,
+            dpi,
+            titlebar: 32.0,
+            access: true,
+            viewport,
+        })
     }
 
     pub fn place(&mut self, x: i32, y: i32, w: u32, h: u32) {
+        if self.panel.is_null() || pid(self.panel) != unsafe { GetCurrentProcessId() } {
+            return;
+        }
+        let Some(client) = self.client.as_ref() else {
+            self.hide();
+            return;
+        };
+        let Some((r, _)) = client.bounds() else {
+            self.hide();
+            return;
+        };
+        // A live drag can move the host between sample() and place(). Translate
+        // the measured offset instead of flashing the pane off and on every tick.
+        let x = r
+            .left
+            .saturating_add(x.saturating_sub(self.sampled_origin.0));
+        let y = r
+            .top
+            .saturating_add(y.saturating_sub(self.sampled_origin.1));
+        if w == 0
+            || h == 0
+            || x < r.left
+            || y < r.top
+            || x as i64 + w as i64 > r.right as i64
+            || y as i64 + h as i64 > r.bottom as i64
+        {
+            self.hide();
+            return;
+        }
         unsafe {
-            if self.panel.is_null() || pid(self.panel) != GetCurrentProcessId() {
-                return;
-            }
-            let front = GetForegroundWindow();
-            if self.host.is_null()
-                || pid(self.host) != self.host_pid
-                || (front != self.host && pid(front) != GetCurrentProcessId())
-                || w == 0
-                || h == 0
-                || w > i32::MAX as u32
-                || h > i32::MAX as u32
-            {
-                self.hide();
-                return;
+            // Restoring the desktop can unminimize the host but leave a tool
+            // window iconic. Restore our own window only, without activation.
+            if IsIconic(self.panel) != 0 {
+                ShowWindow(self.panel, SW_SHOWNOACTIVATE);
             }
             let mut rect: RECT = zeroed();
-            let visible = IsWindowVisible(self.panel) != 0;
-            let fits = visible
-                && GetWindowRect(self.panel, &mut rect) != 0
+            let fits = GetWindowRect(self.panel, &mut rect) != 0
                 && rect.left == x
                 && rect.top == y
                 && rect.right - x == w as i32
                 && rect.bottom - y == h as i32;
-            // Clicking the client may have raised it over us. Restore just that
-            // z-order relationship, without stealing activation or raising on every tick.
-            let mut above = GetWindow(self.host, GW_HWNDPREV);
-            for _ in 0..128 {
-                if above.is_null() || above == self.panel {
-                    break;
-                }
-                above = GetWindow(above, GW_HWNDPREV);
-            }
-            let raise = !visible || (front == self.host && above != self.panel);
-            if fits && !raise {
+            let visible = IsWindowVisible(self.panel) != 0;
+            let placement = stack(self.panel, client.hwnd);
+            if fits && visible && placement == Order::Keep {
                 return;
             }
-            let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW;
-            if !raise {
-                flags |= SWP_NOZORDER;
+            let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if !visible {
+                flags |= SWP_SHOWWINDOW;
             }
             if fits {
                 flags |= SWP_NOMOVE | SWP_NOSIZE;
             }
-            SetWindowPos(self.panel, HWND_TOP, x, y, w as i32, h as i32, flags);
+            let target = RECT {
+                left: x,
+                top: y,
+                right: x + w as i32,
+                bottom: y + h as i32,
+            };
+            if !position(self.panel, client.hwnd, placement, target, flags) {
+                // A predecessor could have closed during the call. Never use
+                // HWND_TOP as a blind fallback over a different foreground app.
+                self.hide();
+            }
         }
     }
 
     pub fn hide(&mut self) {
         unsafe {
-            if !self.panel.is_null()
-                && pid(self.panel) == GetCurrentProcessId()
-                && IsWindowVisible(self.panel) != 0
-            {
-                SetWindowPos(
-                    self.panel,
-                    null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_HIDEWINDOW | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                );
+            if self.panel.is_null() || pid(self.panel) != GetCurrentProcessId() {
+                return;
             }
+            let pinned = is_pinned(self.panel);
+            if !pinned && IsWindowVisible(self.panel) == 0 {
+                return;
+            }
+            let mut flags =
+                SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_NOSIZE;
+            if !pinned {
+                flags |= SWP_NOZORDER;
+            }
+            SetWindowPos(self.panel, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         }
     }
 
@@ -705,26 +885,77 @@ mod geometry {
         outstanding: bool,
         last: Option<(Request, Reading)>,
         next: Option<Instant>,
+        reset_at: Option<Instant>,
+        saw_sidebar: bool,
+        consecutive_hidden: u8,
     }
 
     impl Reader {
-        // None means the client positively reports the main area against
-        // the left edge. Some(None) requests the common automatic fallback.
-        pub(super) fn sample(&mut self, request: Request) -> Option<Option<Viewport>> {
+        pub(super) fn reset(&mut self) {
+            self.last = None;
+            self.next = None;
+            self.reset_at = Some(Instant::now());
+            self.saw_sidebar = false;
+            self.consecutive_hidden = 0;
+        }
+
+        fn record(&mut self, source: Request, reading: Reading) {
+            match reading {
+                Reading::Measured(..) => {
+                    self.saw_sidebar = true;
+                    self.consecutive_hidden = 0;
+                }
+                Reading::Hidden if self.saw_sidebar => {
+                    self.consecutive_hidden = self.consecutive_hidden.saturating_add(1);
+                }
+                _ => self.consecutive_hidden = 0,
+            }
+            self.last = Some((source, reading));
+        }
+
+        fn cached(&self, request: Request) -> Option<Viewport> {
+            let (old, reading) = self.last?;
+            if !old.same_size(request) || old.when.elapsed() >= Duration::from_millis(1200) {
+                return None;
+            }
+            match reading {
+                Reading::Measured(dx, dy, width, height) => Some(Viewport {
+                    x: request.x + dx,
+                    y: request.y + dy,
+                    width,
+                    height,
+                }),
+                // A main landmark alone can describe the entire Chromium shell.
+                // Require a real transition and two independent samples. Return
+                // a small viewport so Host::layout keeps the recovery tab alive.
+                Reading::Hidden if self.consecutive_hidden >= 2 => Some(Viewport {
+                    x: request.x,
+                    y: request.y,
+                    width: (38. * request.dpi).round() as u32,
+                    height: (58. * request.dpi).round() as u32,
+                }),
+                _ => None,
+            }
+        }
+
+        pub(super) fn sample(&mut self, request: Request) -> Option<Viewport> {
             let now = request.when;
+            if self.last.is_some_and(|(old, _)| !request.same_size(old)) {
+                self.reset();
+            }
             if self.worker.is_none() && self.next.is_none_or(|t| now >= t) {
                 self.worker = Worker::start();
                 if self.worker.is_none() {
                     self.next = Some(now + Duration::from_secs(30));
                 }
             }
-            let Some(worker) = &self.worker else {
-                return Some(None);
-            };
-            if let Ok((source, reading)) = worker.receive.try_recv() {
+            if let Ok((source, reading)) = self.worker.as_ref()?.receive.try_recv() {
                 self.outstanding = false;
-                if request.same_size(source) && source.when.elapsed() < Duration::from_millis(650) {
-                    self.last = Some((source, reading));
+                if request.same_size(source)
+                    && source.when.elapsed() < Duration::from_millis(650)
+                    && self.reset_at.is_none_or(|at| source.when >= at)
+                {
+                    self.record(source, reading);
                     let delay = if matches!(reading, Reading::Unavailable) {
                         1250
                     } else {
@@ -732,35 +963,14 @@ mod geometry {
                     };
                     self.next = Some(now + Duration::from_millis(delay));
                 } else {
-                    self.last = None;
                     self.next = Some(now + Duration::from_millis(100));
                 }
             }
-            if self.last.is_some_and(|(old, _)| !request.same_size(old)) {
-                self.last = None;
-                self.next = None;
-            }
             if !self.outstanding && self.next.is_none_or(|t| now >= t) {
-                self.outstanding = worker.send.try_send(request).is_ok();
+                self.outstanding = self.worker.as_ref()?.send.try_send(request).is_ok();
                 self.next = Some(now + Duration::from_secs(5));
             }
-            if let Some((old, reading)) = self.last {
-                if old.when.elapsed() < Duration::from_millis(1200) {
-                    match reading {
-                        Reading::Measured(dx, dy, width, height) => {
-                            return Some(Some(Viewport {
-                                x: request.x + dx,
-                                y: request.y + dy,
-                                width,
-                                height,
-                            }))
-                        }
-                        Reading::Hidden => return None,
-                        Reading::Unavailable => {}
-                    }
-                }
-            }
-            Some(None)
+            self.cached(request)
         }
     }
 
@@ -770,6 +980,7 @@ mod geometry {
         request: Request,
         remaining: u8,
         main_at_left: bool,
+        saw_navigation: bool,
     }
 
     unsafe fn inspect(client: &IUIAutomation2, req: Request) -> Option<Reading> {
@@ -795,9 +1006,12 @@ mod geometry {
             request: req,
             remaining: 76,
             main_at_left: false,
+            saw_navigation: false,
         };
-        scan.visit(&root, 0, false)
-            .or_else(|| scan.main_at_left.then_some(Reading::Hidden))
+        scan.visit(&root, 0, false).or_else(|| {
+            (scan.main_at_left && !scan.saw_navigation && !scan.expired())
+                .then_some(Reading::Hidden)
+        })
     }
 
     impl Scan {
@@ -859,15 +1073,19 @@ mod geometry {
                 .cast::<IUIAutomationElement5>()
                 .ok()
                 .and_then(|e| e.CachedLandmarkType().ok());
-            if role == Some(UIA_MainLandmarkTypeId)
+            if !navigation
+                && role == Some(UIA_MainLandmarkTypeId)
                 && offset <= 4.0
                 && w >= req.w * 4 / 5
                 && h >= req.h / 2
+                && bounds.top as f64 > req.y as f64 + 18. * req.dpi
             {
                 self.main_at_left = true;
-                return None;
+                // Some clients nest their navigation inside this landmark.
+                // A real nested viewport always wins over the visibility hint.
             }
             let navigation = navigation || role == Some(UIA_NavigationLandmarkTypeId);
+            self.saw_navigation |= navigation;
             let kind = node.CachedControlType().ok()?;
             if ![
                 UIA_PaneControlTypeId,
@@ -897,6 +1115,59 @@ mod geometry {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_main_landmark_does_not_lose_the_panel_or_the_recovery_tab() {
+            let request = Request {
+                handle: 1,
+                pid: 7,
+                x: -1200,
+                y: 10,
+                w: 1150,
+                h: 780,
+                dpi: 1.25,
+                hint: None,
+                when: Instant::now(),
+            };
+            let mut reader = Reader::default();
+            reader.record(request, Reading::Hidden);
+            reader.record(request, Reading::Hidden);
+            assert!(
+                reader.cached(request).is_none(),
+                "ambiguous tree uses fallback"
+            );
+            reader.record(request, Reading::Measured(0, 166, 405, 530));
+            let moved = reader
+                .cached(Request {
+                    x: -985,
+                    y: -15,
+                    ..request
+                })
+                .unwrap();
+            assert_eq!((moved.x, moved.y, moved.width), (-985, 151, 405));
+            reader.record(request, Reading::Hidden);
+            assert!(
+                reader.cached(request).is_none(),
+                "a transient reading is not a collapse"
+            );
+            reader.record(request, Reading::Hidden);
+            let tab = reader.cached(request).unwrap();
+            assert_eq!((tab.width, tab.height), (48, 73));
+            assert!(reader.cached(Request { pid: 8, ..request }).is_none());
+            assert!(reader
+                .cached(Request {
+                    dpi: 1.75,
+                    ..request
+                })
+                .is_none());
+            reader.reset();
+            reader.record(request, Reading::Hidden);
+            reader.record(request, Reading::Hidden);
+            assert!(
+                reader.cached(request).is_none(),
+                "explicit reveal or rebind clears hidden state"
+            );
+        }
 
         #[test]
         fn viewport_on_secondary_monitor_is_translated_only_at_the_same_dpi() {
@@ -952,6 +1223,97 @@ mod geometry {
                 )
                 .is_none());
             assert!(request.viewport(RECT { top: 18, ..area }, true).is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unrelated_pinned_predecessor_must_not_pin_a_normal_overlay() {
+        let panel = 1usize as HWND;
+        let other = 2usize as HWND;
+        assert_eq!(order(panel, panel, false, false, false), Order::Keep);
+        assert_eq!(order(panel, other, false, false, true), Order::AboveNormal);
+        assert_eq!(
+            order(panel, other, false, false, false),
+            Order::After(other)
+        );
+        assert_eq!(
+            order(panel, null_mut(), true, false, false),
+            Order::AbovePinned
+        );
+        assert_eq!(order(panel, panel, false, true, true), Order::AboveNormal);
+    }
+
+    // Real z-order on invisible, non-activating, in-process test windows only.
+    // No desktop client, UI Automation, foreground changes or input simulation.
+    struct Fixture(HWND);
+    impl Fixture {
+        unsafe fn new() -> Self {
+            let h = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                -24000,
+                -24000,
+                30,
+                30,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!h.is_null());
+            Self(h)
+        }
+        unsafe fn behind(&self, above: HWND) {
+            assert_ne!(SetWindowPos(self.0, above, 0, 0, 0, 0, FLAGS), 0);
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            unsafe {
+                DestroyWindow(self.0);
+            }
+        }
+    }
+    const FLAGS: u32 = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+
+    #[test]
+    fn synthetic_windows_restore_host_order_without_covering_a_third_window() {
+        unsafe {
+            let cover = Fixture::new();
+            let host = Fixture::new();
+            let pane = Fixture::new();
+            let restore = || {
+                let placement = stack(pane.0, host.0);
+                assert!(position(pane.0, host.0, placement, zeroed(), FLAGS));
+                assert_eq!(GetWindow(host.0, GW_HWNDPREV), pane.0);
+                assert_eq!(GetWindow(pane.0, GW_HWNDPREV), cover.0);
+                assert_eq!(is_pinned(pane.0), is_pinned(host.0));
+                assert_eq!(stack(pane.0, host.0), Order::Keep);
+                assert_eq!(IsWindowVisible(pane.0), 0);
+            };
+            // Background launch, then the client is raised above the panel.
+            cover.behind(HWND_TOP);
+            host.behind(cover.0);
+            pane.behind(host.0);
+            restore();
+            host.behind(cover.0);
+            restore();
+            // Pinning and unpinning must not leave the overlay in the wrong band.
+            host.behind(HWND_TOPMOST);
+            cover.behind(HWND_TOPMOST);
+            assert!(is_pinned(host.0));
+            restore();
+            cover.behind(HWND_NOTOPMOST);
+            host.behind(cover.0);
+            assert!(!is_pinned(host.0));
+            restore();
         }
     }
 }

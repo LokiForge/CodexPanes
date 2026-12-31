@@ -44,7 +44,7 @@ jobs:
         run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
       - name: Run locked release tests
         run: cargo test --locked --release
-      - name: Build standalone EXE and plugin ZIP
+      - name: Build standalone EXE
         shell: pwsh
         run: ./Build.ps1
       - name: Verify x64 architecture and runtime imports
@@ -62,8 +62,6 @@ jobs:
           if ($imports -match '(?im)^\s*(?:vcruntime\d[\w.]*|msvcp\d[\w.]*|msvcr\d[\w.]*|concrt\d[\w.]*|vccorlib\d[\w.]*|sqlite3|slint[\w.-]*)\.dll\s*$') {
             throw 'Unexpected external runtime dependency.'
           }
-          $bin = Get-ChildItem -LiteralPath './dist/Windows-plugin/plugins/codex-panes/bin' -Force
-          if (@($bin).Count -ne 1 -or $bin.Name -ne 'CodexPanes.exe') { throw 'Expected one plugin EXE.' }
       - name: Run headless synthetic checks
         shell: pwsh
         run: |
@@ -78,11 +76,5 @@ jobs:
         with:
           name: Windows-x64
           path: dist/CodexPanes.exe
-          if-no-files-found: error
-          compression-level: 0
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Windows-plugin
-          path: dist/CodexPanes-Windows-plugin.zip
           if-no-files-found: error
           compression-level: 0

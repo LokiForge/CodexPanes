@@ -1,13 +1,21 @@
-# Codex Panes 2.0.1 · Apple 芯片 Mac
+# Codex Panes 2.1.0 · Apple 芯片 Mac
 
 需要 Apple 芯片的 Mac、macOS 13 或更新版本，以及支持 `codex://` 链接的 Codex 或 ChatGPT 桌面端。Codex Panes 是独立的第三方应用。项目和会话分栏使用与 Windows 版共享的 Rust 逻辑和 Slint 界面。macOS 桥接层负责窗口定位、辅助功能、菜单栏和打开会话链接。
 
 ## 直接使用
 
-1. 解压后，将顶层的 `CodexPanes.app` 拖入「应用程序」。
+1. 解压后，将 `CodexPanes.app` 拖入「应用程序」。
 2. 打开 Codex 或 ChatGPT 主窗口，再启动 Codex Panes。应用图标仅显示在 macOS 顶部菜单栏。分栏固定贴靠主窗口左侧，外观跟随客户端。主窗口隐藏或最小化时，分栏会自动隐藏。返回主窗口后会重新贴靠。
 3. 点击分区或项目筛选会话。点「全部」清空筛选，点会话回到原生客户端。鼠标悬停在项目上可新建会话。右键分区标题可以换色。
 4. 焦点在分栏中时，按 `⌘K` 或 `⌘F` 搜索，`⌘R` 刷新，选中项目后按 `⌘N` 新建会话。按 `Esc` 返回，点减号或按 `⌘M` 收起分栏。点击窗口左侧的蓝色「分栏」按钮重新展开。也可从菜单栏显示、收起或退出。
+
+## 跟随 ChatGPT 启动
+
+首次使用时，手动启动 Codex Panes。若希望以后自动显示分栏，请在分栏设置中开启「跟随 ChatGPT 启动」。只有你主动开启时，应用才会向 macOS 申请添加登录项。如需批准，请到「系统设置 → 通用 → 登录项」中允许 Codex Panes。
+
+下次登录 Mac 时，Codex Panes 会在菜单栏等待。打开 ChatGPT 或 Codex 并将主窗口切到前台，分栏就会贴靠在左侧。切换到其他应用、最小化或退出客户端时，分栏隐藏，菜单栏图标保留。重新打开客户端后会再次贴靠。Codex Panes 不会主动启动 ChatGPT。
+
+关闭「跟随 ChatGPT 启动」会取消以后的登录启动。要结束本次运行，请在菜单栏选择「退出 Codex Panes」。退出后若要在本次登录期间继续使用，需手动打开 Codex Panes。
 
 ## 尺寸与配色
 
@@ -19,17 +27,6 @@
 
 分区来自本机 Codex 配置。「项目」默认使用青色，「已置顶」使用黄色，自定义分区会分别配色。
 
-## 可选的 Codex 启动技能
-
-解压包内的隐藏目录 `.agents` 和 `plugins` 一起构成本地插件源。将完整目录放到固定位置，再在该目录运行以下命令。需要已安装 Codex CLI。
-
-```sh
-codex plugin marketplace add .
-codex plugin add codex-panes@codex-panes-local
-```
-
-在新会话中输入 `$codex-panes:open-panes`。第一次通过技能启动时，会继承本地会话环境。如果已经打开应用，请先退出再通过技能启动，以便使用当前会话的账号。完整安装包内的顶层应用供直接启动，插件目录内的应用供启动技能使用。两者使用同一份本机偏好。
-
 ## 从源码构建
 
 在 Apple 芯片 Mac 上准备 Xcode 命令行工具和通过 rustup 安装的原生 Rust 1.95 或更新版本。在仓库根目录运行以下命令。
@@ -38,7 +35,7 @@ codex plugin add codex-panes@codex-panes-local
 bash macOS/build.sh
 ```
 
-脚本用 Cargo 和仓库的锁文件构建 `aarch64-apple-darwin`，用 Clang 编译 Objective-C 桥接层。Swift 只用于构建时生成应用图标。输出文件是 `dist/CodexPanes-macOS-arm64.zip`，包含应用、说明和本地插件源。使用打包后的应用无需安装 Rust。
+脚本用 Cargo 和仓库的锁文件构建 `aarch64-apple-darwin`，用 Clang 编译 Objective-C 桥接层。Swift 只用于构建时生成应用图标。输出文件 `dist/CodexPanes-macOS-arm64.zip` 中包含 `CodexPanes.app` 和 `README.md`。使用打包后的应用无需安装 Rust。
 
 脚本使用本机临时签名，未使用 Apple Developer ID 签名或公证。macOS 可能阻止打开网上下载的应用。请保留系统安全设置，可检查源码后自行构建。
 
@@ -46,6 +43,6 @@ bash macOS/build.sh
 
 应用只读本机项目、会话索引和桌面端的布局及外观设置。多账号或旧数据无法确定归属时，可选择仅本次显示本机各账号的标题。项目目录列表可能跨账号共享。切换账号后请退出重启。为定位滚动区，浮层只查询客户端的窗口和控件结构、样式标记及几何位置，不读取控件正文，不截屏，不注入官方客户端。若分栏未显示，请还原主窗口，再从菜单栏选择「显示分栏」。
 
-界面偏好保存在 `~/Library/Application Support/CodexPanes/layout.json`。首次启动 2.0 且该文件不存在时，应用尝试从旧版 UserDefaults 导入分栏比例、排序、打开会话后收起的偏好、分区折叠状态、自选配色和自动配色。导入时保留旧版记录。
+界面偏好保存在 `~/Library/Application Support/CodexPanes/layout.json`。该文件不存在时，应用尝试从旧版 UserDefaults 导入分栏比例、排序、分区折叠状态、自选配色和自动配色。导入时保留旧版记录。登录项由 macOS 单独管理。
 
-按 `⌘Q` 退出后移除应用。若安装过技能，可运行 `codex plugin remove codex-panes@codex-panes-local` 和 `codex plugin marketplace remove codex-panes-local` 取消注册。
+移除前请先关闭「跟随 ChatGPT 启动」，然后从菜单栏退出 Codex Panes，将应用移到废纸篓。若已移除应用，可在系统设置中检查登录项列表。

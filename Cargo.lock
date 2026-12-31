@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "codex-panes"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "cc",
  "chrono",
@@ -3727,6 +3727,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

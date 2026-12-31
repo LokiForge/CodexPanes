@@ -1,6 +1,6 @@
 [package]
 name = "codex-panes"
-version = "2.0.1"
+version = "2.1.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
@@ -11,7 +11,7 @@ name = "CodexPanes"
 path = "src/main.rs"
 
 [dependencies]
-slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "software-renderer-path", "raw-window-handle-06", "compat-1-2"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "unstable-winit-030", "renderer-software", "software-renderer-systemfonts", "software-renderer-path", "raw-window-handle-06", "compat-1-2"] }
 raw-window-handle = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
 uuid = "1"

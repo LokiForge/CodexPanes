@@ -2,7 +2,7 @@
 
 在 Codex 原生对话旁边，按项目分区查找会话。Windows 和 Apple 芯片 Mac 共用 Rust 会话逻辑与 Slint 界面，系统托盘、菜单栏、窗口定位和会话跳转由各平台负责。
 
-[下载发布版](https://github.com/LokiForge/CodexPanes/releases/latest) · [Windows 使用说明](PluginSource/README.md) · [macOS 使用说明](macOS/README.md) · [构建记录](https://github.com/LokiForge/CodexPanes/actions)
+[下载发布版](https://github.com/LokiForge/CodexPanes/releases/latest) · [Windows 使用说明](#跟随-chatgpt-启动) · [macOS 使用说明](macOS/README.md) · [构建记录](https://github.com/LokiForge/CodexPanes/actions)
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 
@@ -14,17 +14,24 @@
 
 | 平台 | 发布文件 | 怎么打开 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | CodexPanes.exe | 双击单个 EXE，无需安装 .NET、Rust、WebView2 或插件 |
-| Windows 可选启动技能 | CodexPanes-Windows-plugin.zip | 完整解压后注册本地插件，可通过 $codex-panes:open-panes 启动 |
-| macOS 13+，Apple Silicon | CodexPanes-macOS-arm64.zip | 解压并将顶层 CodexPanes.app 拖入「应用程序」 |
+| Windows 10 / 11 x64 | [CodexPanes.exe](https://github.com/LokiForge/CodexPanes/releases/latest/download/CodexPanes.exe) | 将 EXE 放到固定目录后双击，无需安装 .NET、Rust 或 WebView2 |
+| macOS 13+，Apple Silicon | [CodexPanes-macOS-arm64.zip](https://github.com/LokiForge/CodexPanes/releases/latest/download/CodexPanes-macOS-arm64.zip) | 解压并将 CodexPanes.app 拖入「应用程序」 |
 
-先打开 Codex 或支持 Codex 的 ChatGPT 桌面端，再启动分栏。浮层跟随前台主窗口，尽量保留顶部导航和底部账号入口。需要时，点击托盘或菜单栏的分栏图标可唤回窗口。平台间不会传输会话或设置。
+分栏与 ChatGPT 或 Codex 桌面端可以按任意顺序打开。分栏贴靠主窗口左侧，保留原生对话、顶部导航和底部账号入口。点击托盘或菜单栏的分栏图标可唤回窗口。平台间不会传输会话或设置。
 
 - 按分区或项目筛选，点击「全部」返回完整列表。标题下方显示项目名和本地活动时间。点击会话会请求原生客户端打开对应聊天。
 - 用分区左侧箭头折叠，右键分区名可以换颜色。鼠标悬停在某个项目上，点击书写图标即可在那个目录新建会话。
 - 侧栏宽度和字号自动跟随桌面端。宽度不足时，点文件夹按钮选择项目，选择后切回会话。拖动分隔线调整比例，双击恢复自动比例。
 - 点击减号收起，点击左侧边缘中央的蓝色「分栏」按钮展开。窗口过小时只保留入口，空间恢复后自动恢复展开。手动收起时保持收起。
-- 打开齿轮可以排序、刷新、恢复比例、设置点击后是否收起，或退出分栏。
+- 打开会话时分栏保持展开。点击齿轮可以设置跟随启动、排序、刷新、恢复比例或退出分栏。
+
+## 跟随 ChatGPT 启动
+
+首次运行时，在分栏齿轮中开启「跟随 ChatGPT 启动」。以后登录系统时，分栏会在 Windows 托盘或 Mac 菜单栏等待。打开或还原 ChatGPT 后分栏会自动显示。关闭或最小化 ChatGPT 时分栏隐藏，保留后台进程。主动退出分栏后，若想在本次登录中恢复，请重新打开分栏程序。
+
+- Windows 只添加当前用户的登录启动项，记录当前 EXE 的完整位置。更新时先退出分栏，再用新版覆盖原文件。移动或删除程序前请先关闭跟随启动。
+- Windows 会将分栏放在 ChatGPT 窗口正上方，其他前台应用仍可遮住它。原生侧栏已收起或空间不足时，请尝试展开原生侧栏，或点击蓝色入口。
+- macOS 使用系统登录项，可能需要在「系统设置 → 通用 → 登录项」中允许。切换到其他应用时分栏隐藏，返回 ChatGPT 后恢复。
 
 | 操作 | Windows | macOS |
 | --- | --- | --- |
@@ -36,13 +43,13 @@
 
 ## 数据与兼容性
 
-这是独立的社区工具，与 OpenAI 无隶属关系。它只读本机 Codex 索引和外观设置，使用 codex:// 链接请求打开原会话，不读取消息正文日志或登录凭据，不上传会话索引，不改官方安装文件或更新器。项目目录列表可能跨账号共享。无法确定会话账号时，应用会询问是否仅本次查看本机全部账号的标题。切换账号后请退出并重新启动。
+这是独立的社区工具，与 OpenAI 无隶属关系。它只读本机 Codex 索引和外观设置，使用 codex:// 链接请求打开原会话，不读取消息正文日志或登录凭据，不上传会话索引，不改官方安装文件或更新器。项目目录列表可能跨账号共享。无法确定账号时，先选择本次要查看的范围。能核对上次打开的工作区时，可只查看该工作区，也可选择本机全部账号的标题。切换账号后请退出分栏并重新启动。
 
 窗口定位使用系统公开的窗口和辅助功能接口，只检查结构、控件类型和几何位置。没有可用的原生测量结果时，根据已保存的侧栏宽度、系统缩放和字体估算，可能有少量偏差。macOS 可在操作系统中授权辅助功能以改进识别。客户端更改索引或窗口结构后可能需要更新本工具。
 
 Windows 包未使用商业代码签名。Mac 包使用临时签名，未经 Apple 公证。可审核本仓库后在本机编译。
 
-## 构建 2.0
+## 构建
 
 需要 Rust 1.95 或更高版本和系统对应的本地编译工具。使用仓库中的 Cargo.lock。Win64 发行构建使用 MSVC 和静态 CRT，SQLite 编译进程序。
 
@@ -53,7 +60,7 @@ cargo test --release --locked
 .\Build.ps1
 ~~~
 
-产物为 dist/CodexPanes.exe 和可选的 dist/CodexPanes-Windows-plugin.zip。
+产物为 dist/CodexPanes.exe。
 
 **Apple 芯片 Mac** · 安装 Xcode 命令行工具与原生 Rust 工具链，然后执行以下命令。
 

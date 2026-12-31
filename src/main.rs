@@ -21,9 +21,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, PartialEq)]
+enum Scope {
+    Automatic,
+    Selected(String),
+    All,
+}
+
+impl Scope {
+    fn anchor(&self) -> Option<&str> {
+        match self {
+            Self::Selected(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+}
+
 enum Update {
     Preferences(Theme, Option<f64>),
-    Catalog(Result<catalog::Catalog, String>, bool),
+    Catalog(Result<catalog::Catalog, String>, Scope, Option<String>),
 }
 
 struct Controller {
@@ -32,7 +48,8 @@ struct Controller {
     theme: Theme,
     sidebar: Option<f64>,
     user_fold: bool,
-    all_local: bool,
+    scope: Scope,
+    last_anchor: Option<String>,
     visible: bool,
     width: f64,
     dirty: Option<Instant>,
@@ -42,6 +59,8 @@ struct Controller {
     next_catalog: Instant,
     pending_settings: bool,
     pending_catalog: bool,
+    next_host: Instant,
+    next_login_check: Instant,
     error: bool,
 }
 
@@ -54,7 +73,8 @@ impl Controller {
             theme: Theme::default(),
             sidebar: None,
             user_fold: false,
-            all_local: false,
+            scope: Scope::Automatic,
+            last_anchor: None,
             visible: false,
             width: 440.,
             events,
@@ -63,6 +83,8 @@ impl Controller {
             next_catalog: Instant::now(),
             pending_settings: false,
             pending_catalog: false,
+            next_host: Instant::now(),
+            next_login_check: Instant::now(),
             dirty: None,
             error: false,
         }
@@ -82,11 +104,17 @@ impl Controller {
             return;
         }
         self.pending_catalog = true;
-        let scope = self.all_local;
+        let scope = self.scope.clone();
         let events = self.events.clone();
         ui.set_last_refresh("正在刷新…".into());
         std::thread::spawn(move || {
-            let _ = events.send(Update::Catalog(catalog::read(scope), scope));
+            let result = catalog::read(scope == Scope::All, scope.anchor());
+            let last = if result.as_ref().is_ok_and(|data| data.account_required) {
+                catalog::desktop_anchor()
+            } else {
+                None
+            };
+            let _ = events.send(Update::Catalog(result, scope, last));
         });
     }
     fn poll(&mut self, ui: &Panel) {
@@ -104,15 +132,17 @@ impl Controller {
                     }
                     self.theme = theme;
                 }
-                Update::Catalog(result, scope) => {
+                Update::Catalog(result, scope, last) => {
                     self.pending_catalog = false;
-                    if scope != self.all_local {
-                        self.next_catalog = Instant::now();
+                    if scope != self.scope {
+                        self.refresh(ui);
                         continue;
                     }
                     self.next_catalog = Instant::now() + Duration::from_secs(8);
                     match result {
                         Ok(data) => {
+                            self.last_anchor = last;
+                            ui.set_has_last_workspace(self.last_anchor.is_some());
                             if self.error {
                                 ui.set_notice("".into());
                                 self.error = false;
@@ -177,8 +207,14 @@ impl Controller {
             return;
         };
         match native.action() {
-            1 => self.user_fold = false,
-            2 => self.user_fold = !self.user_fold,
+            action @ (1 | 2) => {
+                self.user_fold = action == 2 && !self.user_fold;
+                self.next_host = now;
+                #[cfg(windows)]
+                if !self.user_fold {
+                    native.reveal();
+                }
+            }
             3 => {
                 self.flush(ui);
                 let _ = slint::quit_event_loop();
@@ -187,12 +223,23 @@ impl Controller {
             4 => self.user_fold = true,
             _ => {}
         }
-        if !self.pending_settings && now >= self.next_settings {
-            self.next_settings = now + Duration::from_secs(if self.visible { 1 } else { 3 });
+        if now < self.next_host {
+            return;
+        }
+        if ui.get_settings() && now >= self.next_login_check {
+            self.next_login_check = now + Duration::from_secs(2);
+            ui.set_follow_enabled(native.autostart());
+        }
+        if self.visible && !self.pending_settings && now >= self.next_settings {
+            self.next_settings = now + Duration::from_secs(1);
             self.pending_settings = true;
             let events = self.events.clone();
+            let scope = self.scope.clone();
             std::thread::spawn(move || {
-                let _ = events.send(Update::Preferences(Theme::read(), catalog::sidebar_width()));
+                let _ = events.send(Update::Preferences(
+                    Theme::read(),
+                    catalog::sidebar_width(scope.anchor()),
+                ));
             });
         }
         let Some(host) = native.sample(self.sidebar, self.state.scale) else {
@@ -200,6 +247,7 @@ impl Controller {
                 native.hide();
                 self.visible = false;
             }
+            self.next_host = now + Duration::from_millis(350);
             return;
         };
         let (target, compact) = host.layout(self.user_fold, self.sidebar, self.state.scale);
@@ -237,9 +285,6 @@ impl Controller {
                 }
                 if kind == "chat" {
                     ui.set_active_id(id.into());
-                }
-                if self.state.prefs.fold_on_chat {
-                    self.user_fold = true;
                 }
                 self.next_catalog = Instant::now() + Duration::from_secs(1);
             }
@@ -289,7 +334,13 @@ impl Controller {
             }
             "chat" | "new" => self.activate(ui, kind, id),
             "collapse" => self.user_fold = true,
-            "expand" => self.user_fold = false,
+            "expand" => {
+                self.user_fold = false;
+                #[cfg(windows)]
+                if let Some(n) = self.native.as_mut() {
+                    n.reveal();
+                }
+            }
             "access" => {
                 if let Some(n) = &self.native {
                     n.request_access();
@@ -303,14 +354,29 @@ impl Controller {
                 }
             }
             "refresh" => self.refresh(ui),
+            "last-workspace" => {
+                if let Some(id) = &self.last_anchor {
+                    self.scope = Scope::Selected(id.clone());
+                    self.refresh(ui);
+                }
+            }
             "consent" => {
-                self.all_local = true;
+                self.scope = Scope::All;
                 self.refresh(ui);
             }
-            "auto-fold" => {
-                self.state.prefs.fold_on_chat = !self.state.prefs.fold_on_chat;
-                ui.set_auto_fold(self.state.prefs.fold_on_chat);
-                self.modified();
+            "follow" => {
+                let requested = !ui.get_follow_enabled();
+                if let Some(native) = self.native.as_mut() {
+                    match native.set_autostart(requested) {
+                        Ok(()) => ui.set_notice("".into()),
+                        Err(message) => ui.set_notice(message.into()),
+                    }
+                    ui.set_follow_enabled(native.autostart());
+                    self.next_login_check = Instant::now() + Duration::from_secs(2);
+                } else {
+                    // The synthetic test surface never changes system login settings.
+                    ui.set_follow_enabled(requested);
+                }
             }
             "sort" => {
                 self.state.prefs.old_first = !self.state.prefs.old_first;
@@ -402,15 +468,36 @@ fn raw_handle(ui: &Panel) -> Option<usize> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(windows)]
+    if let [_, option] = args.as_slice() {
+        if option == "--enable-follow" || option == "--disable-follow" {
+            let on = option == "--enable-follow";
+            platform::startup::set_enabled(on)?;
+            if platform::startup::enabled() != on {
+                return Err("无法确认分栏登录项的状态。".into());
+            }
+            return Ok(());
+        }
+    }
     if let [_, flag, output] = args.as_slice() {
         if flag == "--check" {
             return check::run(std::path::Path::new(output));
         }
     }
-    slint::BackendSelector::new()
+    // Apply these attributes before the first show, including when the user
+    // logs in before starting ChatGPT. Normal clicks can still focus the pane.
+    let backend = slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .select()?;
+        .with_winit_window_attributes_hook(|attributes| {
+            #[cfg(windows)]
+            let attributes = {
+                use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+                attributes.with_skip_taskbar(true)
+            };
+            attributes.with_active(false)
+        });
+    backend.select()?;
     let ui = Panel::new()?;
     let probe = args.get(1).is_some_and(|arg| arg == "--startup-check");
     let theme = if probe {
@@ -428,7 +515,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.draw(&ui);
     let mut app = Controller::demo(state);
     if !probe {
-        app.sidebar = catalog::sidebar_width();
+        app.sidebar = catalog::sidebar_width(None);
     }
     app.theme = theme;
     let app = Rc::new(RefCell::new(app));
@@ -460,6 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let mut native = Native::new(raw);
                 native.hide();
+                u.set_follow_enabled(native.autostart());
                 let mut app = ctrl.borrow_mut();
                 app.state.palette = app.theme.palette(native.system_dark());
                 app.state.palette_to_ui(&u);

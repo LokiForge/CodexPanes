@@ -55,13 +55,72 @@ fn open(path: &Path, timeout_ms: u64) -> SqlResult<Connection> {
     Ok(db)
 }
 
-pub fn read(all_local: bool) -> Result<Catalog, String> {
+/// Check whether we can offer the most recent workspace to the user. Never
+/// apply this thread anchor to a catalog query until the user selects it.
+pub fn desktop_anchor() -> Option<String> {
+    let home = home()?;
+    let db = open(&state_file(&home), 500).ok()?;
+    let prefs = open(&home.join(".codex-global-state.sqlite"), 500).ok()?;
+    last_workspace(&db, &prefs).ok()?
+}
+
+fn last_workspace(db: &Connection, prefs: &Connection) -> SqlResult<Option<String>> {
+    // Keep the statement open while reading the account's section metadata,
+    // so both preferences come from one SQLite snapshot.
+    if !columns(prefs, "settings")?.contains("scope") {
+        return Ok(None);
+    }
+    let mut stmt = prefs
+        .prepare("SELECT scope, value FROM settings WHERE key='desktop-last-route-v1' LIMIT 2")?;
+    let mut rows = stmt.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let scope = row.get::<_, String>(0)?;
+    let raw = row.get::<_, String>(1)?;
+    if scope.trim().is_empty() || scope == "global" || scope.contains('\0') {
+        return Ok(None);
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(None);
+    };
+    let route = value.as_str().or_else(|| value.get("route")?.as_str());
+    let Some(id) = route
+        .and_then(|s| s.strip_prefix("/local/"))
+        .and_then(valid_id)
+    else {
+        return Ok(None);
+    };
+    let Some([account, _]) = owner(db, &columns(db, "threads")?, Some(&id))? else {
+        return Ok(None);
+    };
+    let Some((matching, _)) = scoped_sections(prefs, &account)? else {
+        return Ok(None);
+    };
+    if matching != scope || rows.next()?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(id))
+}
+
+fn selected_thread(explicit_anchor: Option<&str>) -> Option<String> {
+    explicit_anchor
+        .map(str::to_owned)
+        .or_else(|| env::var("CODEX_THREAD_ID").ok().filter(|id| !id.is_empty()))
+}
+
+pub fn read(all_local: bool, explicit_anchor: Option<&str>) -> Result<Catalog, String> {
     let home = home().ok_or("找不到 Codex 用户目录。")?;
     let db = open(&state_file(&home), 1000).map_err(|_| "无法打开本机索引，请先启动 Codex。")?;
     let prefs = open(&home.join(".codex-global-state.sqlite"), 500).ok();
-    let thread = env::var("CODEX_THREAD_ID").ok();
-    load(&db, prefs.as_ref(), thread.as_deref(), all_local)
-        .map_err(|_| "无法读取 Codex 本机索引，请检查版本或稍后重试。".to_owned())
+    let thread = selected_thread(explicit_anchor);
+    load(
+        &db,
+        prefs.as_ref(),
+        thread.as_deref(),
+        all_local && explicit_anchor.is_none(),
+    )
+    .map_err(|_| "无法读取 Codex 本机索引，请检查版本或稍后重试。".to_owned())
 }
 
 fn columns(db: &Connection, table: &str) -> SqlResult<HashSet<String>> {
@@ -91,25 +150,30 @@ fn owner(
     if !fields.contains("creator_account_id") || !fields.contains("creator_user_id") {
         return Ok(None);
     }
-    let mut sql = String::from(
-        "SELECT DISTINCT creator_account_id, creator_user_id FROM threads
-         WHERE length(trim(creator_account_id))>0 AND length(trim(creator_user_id))>0",
-    );
     let mut args = Vec::new();
-    if let Some(raw) = thread.filter(|s| !s.is_empty()) {
+    let sql = if let Some(raw) = thread {
         let Some(id) = valid_id(raw) else {
             return Ok(None);
         };
-        sql.push_str(" AND id=?");
         args.push(id);
-    }
-    sql.push_str(" LIMIT 2");
-    let mut stmt = db.prepare(&sql)?;
+        // Even two rows with the same owner are ambiguous for an explicit ID.
+        "SELECT creator_account_id, creator_user_id FROM threads WHERE id=? LIMIT 2"
+    } else {
+        "SELECT DISTINCT creator_account_id, creator_user_id FROM threads
+         WHERE length(trim(creator_account_id))>0 AND length(trim(creator_user_id))>0 LIMIT 2"
+    };
+    let mut stmt = db.prepare(sql)?;
     let mut rows = stmt.query(params_from_iter(&args))?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let candidate: Owner = [row.get(0)?, row.get(1)?];
+    let (Some(account), Some(user)) = (
+        row.get::<_, Option<String>>(0)?,
+        row.get::<_, Option<String>>(1)?,
+    ) else {
+        return Ok(None);
+    };
+    let candidate = [account, user];
     if rows.next()?.is_some()
         || candidate
             .iter()
@@ -152,11 +216,11 @@ fn scoped_sections(prefs: &Connection, account: &str) -> SqlResult<Option<(Strin
     Ok(found)
 }
 
-pub fn sidebar_width() -> Option<f64> {
+pub fn sidebar_width(explicit_anchor: Option<&str>) -> Option<f64> {
     let home = home()?;
     let prefs = open(&home.join(".codex-global-state.sqlite"), 100).ok()?;
     width(&prefs, || {
-        let thread = env::var("CODEX_THREAD_ID").ok()?;
+        let thread = selected_thread(explicit_anchor)?;
         let current = valid_id(&thread)?;
         let db = open(&state_file(&home), 100).ok()?;
         let fields = columns(&db, "threads").ok()?;
@@ -782,6 +846,77 @@ mod tests {
              PRAGMA query_only=ON;",
         )?;
         Ok((db, prefs))
+    }
+
+    fn routes(entries: &[(&str, Value)]) -> SqlResult<Connection> {
+        let prefs = Connection::open_in_memory()?;
+        prefs.execute_batch(
+            r#"CREATE TABLE settings(scope TEXT,key TEXT,value TEXT);
+               INSERT INTO settings VALUES('target','sidebar-custom-sections-v3','{"primary":{}}'),
+                  ('other','sidebar-custom-sections-v3','{"secondary":{}}');"#,
+        )?;
+        for (scope, route) in entries {
+            prefs.execute(
+                "INSERT INTO settings VALUES(?,'desktop-last-route-v1',?)",
+                [*scope, &route.to_string()],
+            )?;
+        }
+        prefs.execute_batch("PRAGMA query_only=ON;")?;
+        Ok(prefs)
+    }
+
+    #[test]
+    fn desktop_route_selects_only_the_matching_workspace() -> SqlResult<()> {
+        let (db, _) = fixture()?;
+        let route = format!("/local/{ANCHOR}");
+        for saved in [json!(route), json!({"route": route, "row": 4})] {
+            let prefs = routes(&[("target", saved)])?;
+            let id = last_workspace(&db, &prefs)?;
+            assert_eq!(id.as_deref(), Some(ANCHOR));
+            let data = load(&db, Some(&prefs), id.as_deref(), false)?;
+            assert!(!data.account_required);
+            assert_eq!(data.chats.len(), 5);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_or_unverified_routes_never_choose_an_account() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        assert!(last_workspace(&db, &prefs)?.is_none());
+        let route = json!(format!("/local/{ANCHOR}"));
+        let duplicate = routes(&[("target", route.clone()), ("other", route.clone())])?;
+        assert!(last_workspace(&db, &duplicate)?.is_none());
+        let mismatch = routes(&[("other", route)])?;
+        assert!(last_workspace(&db, &mismatch)?.is_none());
+        for saved in [
+            json!(format!("/local/{ANCHOR}?extra")),
+            json!(format!("/cloud/{ANCHOR}")),
+            json!({"nested":{"route":format!("/local/{ANCHOR}")}}),
+            json!("/local/00000000-0000-4000-8000-000000000007"), // incomplete owner
+            json!("/local/00000000-0000-4000-8000-000000000099"), // missing thread
+            json!("/local/not-an-id"),
+            Value::Null,
+        ] {
+            assert!(last_workspace(&db, &routes(&[("target", saved)])?)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn route_needs_a_unique_thread_even_if_the_owner_matches() -> SqlResult<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT, creator_account_id TEXT, creator_user_id TEXT);",
+        )?;
+        for _ in 0..2 {
+            db.execute("INSERT INTO threads VALUES(?,'primary','user')", [ANCHOR])?;
+        }
+        db.execute_batch("PRAGMA query_only=ON")?;
+        let prefs = routes(&[("target", json!(format!("/local/{ANCHOR}")))])?;
+        assert!(last_workspace(&db, &prefs)?.is_none());
+        assert!(owner(&db, &columns(&db, "threads")?, Some(""))?.is_none());
+        Ok(())
     }
 
     #[test]

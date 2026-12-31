@@ -11,7 +11,6 @@ use std::{
 pub struct Preferences {
     pub split_ratio: f64,
     pub old_first: bool,
-    pub fold_on_chat: bool,
     pub section_folds: BTreeMap<String, bool>,
     pub section_colors: BTreeMap<String, String>,
     pub auto_colors: BTreeMap<String, String>,
@@ -88,7 +87,7 @@ mod tests {
     #[test]
     fn migrate() {
         let p = Preferences::decode(
-            r#"{"PanelWidth":500,"FolderWidth":200,"FoldOnChat":false,"SectionColors":{"x":"pink"},"SectionFolds":{"x":true},"OldFirst":true}"#,
+            r#"{"PanelWidth":500,"FolderWidth":200,"FoldOnChat":true,"SectionColors":{"x":"pink"},"SectionFolds":{"x":true},"OldFirst":true}"#,
         );
         assert_eq!(p.split_ratio, 0.4);
         assert!(p.old_first);
@@ -96,6 +95,7 @@ mod tests {
         assert!(p.section_folds["x"]);
         let text = serde_json::to_string(&p).unwrap();
         assert!(!text.contains("PanelWidth"));
+        assert!(!text.contains("FoldOnChat"));
         assert_eq!(Preferences::decode(&text).split_ratio, 0.4);
     }
 }

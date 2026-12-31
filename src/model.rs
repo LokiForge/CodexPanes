@@ -307,7 +307,6 @@ impl State {
             .into(),
         );
         ui.set_oldest(self.prefs.old_first);
-        ui.set_auto_fold(self.prefs.fold_on_chat);
     }
     pub fn draw(&self, ui: &Panel) {
         self.palette_to_ui(ui);

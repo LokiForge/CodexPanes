@@ -336,9 +336,15 @@ fn exercise(output: &Path) -> Check {
         "reverse activity order",
     )?;
     action("sort", "");
-    action("auto-fold", "");
-    require(ui.get_auto_fold(), "automatic collapse setting")?;
-    action("auto-fold", "");
+    action("follow", "");
+    require(ui.get_follow_enabled(), "synthetic follow setting")?;
+    action("chat", &first.key);
+    require(
+        !app.borrow().user_fold,
+        "opening a thread keeps the pane expanded",
+    )?;
+    action("follow", "");
+    require(!ui.get_follow_enabled(), "synthetic follow disabled")?;
     ui.invoke_back();
 
     resize(296, 620);
@@ -352,6 +358,20 @@ fn exercise(output: &Path) -> Check {
     preview(&window, output, "narrow-projects.png")?;
     ui.invoke_back();
     require(!ui.get_showing_projects(), "return to sessions")?;
+
+    ui.set_account(true);
+    ui.set_has_last_workspace(true);
+    app.borrow_mut().last_anchor = Some(first.key.to_string());
+    preview(&window, output, "scope.png")?;
+    require(app.borrow().scope == crate::Scope::Automatic, "unset scope")?;
+    action("last-workspace", "");
+    require(
+        app.borrow().scope.anchor() == Some(first.key.as_str()),
+        "explicit last workspace only",
+    )?;
+    action("consent", "");
+    require(app.borrow().scope == crate::Scope::All, "explicit all")?;
+    ui.set_account(false);
 
     action("collapse", "");
     require(app.borrow().user_fold, "collapse callback")?;
@@ -373,7 +393,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "PASS · Slint software renderer, synthetic data only\n",
                 "11 projects, 3 sections, 24 sessions, local clock and day labels\n",
                 "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
-                "Expanded 480x716, narrow 296x620, compact 38x58, nine PNG previews\n"
+                "Follow setting, session opening and explicit workspace selection passed\n",
+                "Expanded 480x716, narrow 296x620, compact 38x58, ten PNG previews\n"
             ))?;
             Ok(())
         }

@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <dispatch/dispatch.h>
 #include <math.h>
 #include <stdint.h>
@@ -274,7 +275,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     _status.button.image = [NSImage imageWithSystemSymbolName:@"sidebar.left"
                                       accessibilityDescription:@"Codex Panes"];
-    _status.button.toolTip = @"Codex Panes";
+    _status.button.toolTip = @"Codex Panes · 等待 ChatGPT";
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Codex Panes"];
     menu.autoenablesItems = NO;
     NSMenuItem *show = [menu addItemWithTitle:@"显示分栏" action:@selector(choose:) keyEquivalent:@""];
@@ -309,6 +310,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
 
 - (void)choose:(NSMenuItem *)item {
     if (_action != 3) _action = (uint8_t)item.tag;
+    if (item.tag == 1 && NSApp.hidden) [NSApp unhideWithoutActivation];
     _nextLookup = 0;
     _nextRead = 0;
 }
@@ -371,6 +373,16 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     pid_t ownPID = NSProcessInfo.processInfo.processIdentifier;
+    if (_host.terminated) {
+        _host = nil;
+        _windowID = kCGNullWindowID;
+        _reader = nil;
+        _nextLookup = 0;
+    }
+    // At login the panel can spend hours waiting. Do not enumerate apps or
+    // windows until the client (or this app's own controls) comes forward.
+    if (front.processIdentifier != ownPID &&
+        ![front.bundleIdentifier.lowercaseString hasPrefix:@"com.openai."]) return NO;
     BOOL otherClient = front.processIdentifier != ownPID &&
         front.processIdentifier != _host.processIdentifier &&
         [front.bundleIdentifier.lowercaseString hasPrefix:@"com.openai."];
@@ -435,13 +447,17 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     NSRect target = NSMakeRect(rect.x, NSMaxY(primary.frame) - rect.y - rect.height,
                                rect.width, rect.height);
     if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES animate:NO];
-    if (!window.visible) [window orderFront:nil];
+    if (!window.visible) {
+        _status.button.toolTip = @"Codex Panes";
+        [window orderFront:nil];
+    }
     NSString *label = rect.width < 100 ? @"展开分栏" : @"收起分栏";
     if (![_toggle.title isEqualToString:label]) _toggle.title = label;
 }
 
 - (void)hide {
     NSWindow *window = _view.window;
+    _status.button.toolTip = @"Codex Panes · 等待 ChatGPT";
     if (window.visible) [window orderOut:nil];
 }
 
@@ -531,6 +547,42 @@ uint8_t cp_macos_action(void *context) {
     @autoreleasepool { return [(__bridge CPPaneBridge *)context takeAction]; }
 }
 
+#pragma mark - User-controlled registration of this app at login
+
+static BOOL CPIsApplicationBundle(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    return bundle.bundleIdentifier.length > 0 && [bundle.bundleURL.pathExtension.lowercaseString isEqual:@"app"];
+}
+
+uint8_t cp_macos_autostart(void) {
+    @autoreleasepool {
+        return CPIsApplicationBundle() && SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
+    }
+}
+
+// Only called in response to the user's toggle. Never launch or register the host.
+// 0 = applied, 1 = pending approval, 2 = missing app bundle, 3 = system error.
+uint8_t cp_macos_set_autostart(uint8_t enable, int64_t *errorCode) {
+    @autoreleasepool {
+        if (!CPIsApplicationBundle()) return 2;
+        SMAppService *service = SMAppService.mainAppService;
+        SMAppServiceStatus before = service.status;
+        if (enable && before == SMAppServiceStatusEnabled) return 0;
+        if (enable && before == SMAppServiceStatusRequiresApproval) return 1;
+        if (!enable && before == SMAppServiceStatusNotRegistered) return 0;
+
+        NSError *error = nil;
+        BOOL applied = enable ? [service registerAndReturnError:&error]
+                              : [service unregisterAndReturnError:&error];
+        SMAppServiceStatus after = service.status;
+        if (enable && after == SMAppServiceStatusRequiresApproval) return 1;
+        if (enable && after == SMAppServiceStatusEnabled) return 0;
+        if (!enable && (applied || after == SMAppServiceStatusNotRegistered)) return 0;
+        *errorCode = (int64_t)error.code;
+        return 3;
+    }
+}
+
 #pragma mark - Legacy preference import
 
 static NSDictionary *CPSectionValues(id source, BOOL flags) {
@@ -555,17 +607,15 @@ char *cp_macos_old_preferences(void) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         id split = [defaults objectForKey:@"panes.splitRatio"];
         id oldest = [defaults objectForKey:@"panes.oldestFirst"];
-        id collapse = [defaults objectForKey:@"panes.collapseOnOpen"];
         id folds = [defaults objectForKey:@"panes.folds"];
         id colors = [defaults objectForKey:@"panes.colors"];
         id automatic = [defaults objectForKey:@"panes.autoColors"];
-        if (!split && !oldest && !collapse && !folds && !colors && !automatic) return NULL;
+        if (!split && !oldest && !folds && !colors && !automatic) return NULL;
 
         double ratio = [split isKindOfClass:NSNumber.class] ? [split doubleValue] : 0;
         NSDictionary *settings = @{
             @"SplitRatio": @(isfinite(ratio) && ratio > 0 && ratio < 1 ? ratio : 0),
             @"OldFirst": [NSNumber numberWithBool:([oldest isKindOfClass:NSNumber.class] && [oldest boolValue])],
-            @"FoldOnChat": [NSNumber numberWithBool:([collapse isKindOfClass:NSNumber.class] && [collapse boolValue])],
             @"SectionFolds": CPSectionValues(folds, YES),
             @"SectionColors": CPSectionValues(colors, NO),
             @"AutoColors": CPSectionValues(automatic, NO)
