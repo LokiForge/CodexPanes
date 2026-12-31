@@ -294,21 +294,27 @@ fn exercise(output: &Path) -> Check {
     let theme = Theme::parse(colors.as_bytes())?;
     #[cfg(target_os = "macos")]
     {
-        let translucent = colors.replace("opaqueWindows = true", "opaqueWindows = false");
-        let mut controller = app.borrow_mut();
-        controller.state.palette = Theme::parse(translucent.as_bytes())?.palette(true);
-        controller.state.draw(&ui);
+        use slint::platform::software_renderer::PremultipliedRgbaColor;
+        let size = window.size();
+        let mut pixels =
+            vec![PremultipliedRgbaColor::default(); (size.width * size.height) as usize];
         let rows = ui.get_sessions();
-        for (active, gray) in [(true, 28u8), (false, 22), (true, 28), (false, 22)] {
-            controller.state.set_host_active(&ui, active);
-            let pixels = frame(&window)?;
+        let alpha = ui.get_material_tint().alpha();
+        require((1..255).contains(&alpha), "translucent material tint")?;
+        for ready in [true, false, true, false] {
+            ui.set_material_ready(ready);
+            window.request_redraw();
+            window.draw_if_needed(|r| {
+                r.render(&mut pixels, size.width as usize);
+            });
+            let expected = if ready { alpha } else { 255 };
             require(
-                pixels.as_bytes()[..3] == [gray; 3],
-                "macOS sidebar background on focus change",
+                pixels[0].alpha == expected && pixels[size.width as usize - 1].alpha == expected,
+                "both columns must composite the background exactly once",
             )?;
             require(
                 ui.get_sessions() == rows && ui.get_active_id() == first.key,
-                "macOS focus change replaced the session list or selection",
+                "material change replaced the session list or selection",
             )?;
         }
     }

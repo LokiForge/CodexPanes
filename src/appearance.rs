@@ -49,27 +49,39 @@ struct Chrome {
 }
 
 impl Chrome {
-    // The docked rail on the default desktop theme has two translucent layers.
-    // Both fades are to transparent, so they change alpha, not the source RGB.
-    // Use the neutral dark/light window fill without inspecting the wallpaper.
-    fn docked_background(&self, dark: bool, surface: u32, ink: u32, host_active: bool) -> u32 {
+    fn frame_color(&self, dark: bool, surface: u32, ink: u32) -> u32 {
+        if dark {
+            blend(surface, ink, 0.07)
+        } else {
+            let contrast = f64::from(self.contrast.unwrap_or(45));
+            blend(surface, ink, 0.04 + (contrast - 45.) * 0.0012)
+        }
+    }
+
+    // Opaque fallback for software previews and windows without a native material.
+    fn docked_background(&self, dark: bool, surface: u32, ink: u32) -> u32 {
         if self.opaque || self.other_preset {
             return surface;
         }
-        let (frame, base) = if dark {
-            // The two layers leave 10% of the backdrop visible. Approximate
-            // active macOS vibrancy with a neutral fill (about +5–6 RGB levels).
-            let backdrop = if host_active { 0x383838 } else { 0x000000 };
-            (blend(surface, ink, 0.07), backdrop)
-        } else {
-            let contrast = f64::from(self.contrast.unwrap_or(45));
-            (
-                blend(surface, ink, 0.04 + (contrast - 45.) * 0.0012),
-                0xf9f9f9,
-            )
-        };
+        let frame = self.frame_color(dark, surface, ink);
+        let base = if dark { 0x000000 } else { 0xf9f9f9 };
         let window = blend(base, frame, 0.80);
         blend(window, surface, 0.50)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn material_tint(&self, dark: bool, surface: u32, ink: u32) -> Option<(u32, u8)> {
+        if self.opaque || self.other_preset {
+            return None;
+        }
+        // Flatten only the desktop's two translucent CSS paints (rail over
+        // window fill). Leave the actual backdrop and activation to AppKit.
+        let frame = self.frame_color(dark, surface, ink);
+        let window_alpha = if dark { 0.80 } else { 0.85 };
+        let rail_alpha = 0.65;
+        let alpha: f64 = rail_alpha + (1.0 - rail_alpha) * window_alpha;
+        let rgb = blend(frame, surface, rail_alpha / alpha);
+        Some((rgb, (alpha * 255.).round() as u8))
     }
 }
 
@@ -86,7 +98,8 @@ pub struct Theme {
 pub struct Palette {
     pub dark: bool,
     pub bg: u32,
-    pub host_bg: u32,
+    #[cfg(target_os = "macos")]
+    pub material_tint: Option<(u32, u8)>,
     pub ink: u32,
     pub accent: u32,
     pub on_accent: u32,
@@ -284,28 +297,14 @@ impl Theme {
         } else {
             0xffffff
         });
-        let bg = chrome.docked_background(dark, surface, ink, false);
-        let host_bg = chrome.docked_background(dark, surface, ink, true);
+        let bg = chrome.docked_background(dark, surface, ink);
         let accent = chrome.accent.unwrap_or(0x339cff);
-        Palette::new(dark, bg, host_bg, ink, accent)
-    }
-}
-
-impl Palette {
-    pub fn for_host(&self, active: bool) -> Self {
-        if active && self.host_bg != self.bg {
-            Self::new(self.dark, self.host_bg, self.host_bg, self.ink, self.accent)
-        } else {
-            self.clone()
-        }
-    }
-
-    fn new(dark: bool, bg: u32, host_bg: u32, ink: u32, accent: u32) -> Self {
         let tint = |amount| blend(bg, ink, amount);
         Palette {
             dark,
             bg,
-            host_bg,
+            #[cfg(target_os = "macos")]
+            material_tint: chrome.material_tint(dark, surface, ink),
             ink,
             accent,
             on_accent: if luma(accent) > 145. {
@@ -417,24 +416,21 @@ mod tests {
     }
 
     #[test]
-    fn mac_host_focus_only_lifts_the_translucent_dark_sidebar() {
-        let cfg = b"[desktop.appearanceDarkChromeTheme]\nsurface='#111111'\nink='#fcfcfc'";
-        let mut theme = Theme::parse(&cfg[..]).unwrap();
-        let base = theme.palette(true);
-        let active = base.for_host(true);
-        assert_eq!(active.bg, 0x1c1c1c);
-        assert_eq!(active.selected, blend(active.bg, active.ink, 0.08));
-        assert_eq!((active.ink, active.accent), (base.ink, base.accent));
-        assert_eq!(base.for_host(false).bg, 0x161616);
-        let light = theme.palette(false);
-        assert_eq!(light.for_host(true), light);
+    #[cfg(target_os = "macos")]
+    fn mac_material_tracks_theme_and_leaves_the_backdrop_visible() {
+        let mut theme = Theme::default();
+        let (default, alpha) = theme.palette(true).material_tint.unwrap();
+        assert!((1..255).contains(&alpha));
+        theme.dark.surface = Some(0x192c3f);
+        let (custom, _) = theme.palette(true).material_tint.unwrap();
+        assert_ne!(custom, default);
+        assert_ne!(custom & 255, custom >> 16);
         theme.dark.opaque = true;
-        let opaque = theme.palette(true);
-        assert_eq!(opaque.for_host(true), opaque);
+        assert_eq!(theme.palette(true).material_tint, None);
         theme.dark.opaque = false;
         theme.dark.other_preset = true;
-        let custom = theme.palette(true);
-        assert_eq!(custom.for_host(true), custom);
+        assert_eq!(theme.palette(true).material_tint, None);
+        assert!(theme.palette(false).material_tint.is_some());
     }
 
     #[test]

@@ -253,8 +253,6 @@ impl Controller {
             self.next_host = now + Duration::from_millis(delay);
             return;
         };
-        #[cfg(target_os = "macos")]
-        self.state.set_host_active(ui, native.host_active);
         let (target, compact) = host.layout(self.user_fold, self.sidebar, self.state.scale);
         if !self.visible || ui.get_compact() != compact {
             ui.set_pause_indicators(compact);
@@ -270,6 +268,14 @@ impl Controller {
         #[cfg(windows)]
         native.chat_area(ui.get_chat_left(), ui.get_chat_top(), host.dpi);
         native.place(target.x, target.y, target.width, target.height);
+        #[cfg(target_os = "macos")]
+        {
+            let p = &self.state.palette;
+            let ready = native.material(!compact && p.material_tint.is_some(), p.dark);
+            if ready != ui.get_material_ready() {
+                ui.set_material_ready(ready);
+            }
+        }
         self.visible = true;
         if compact {
             return;

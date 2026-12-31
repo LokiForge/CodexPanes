@@ -18,6 +18,7 @@ fn main() {
             "Foundation",
             "ApplicationServices",
             "CoreGraphics",
+            "QuartzCore",
             "CoreFoundation",
             "ServiceManagement",
         ] {

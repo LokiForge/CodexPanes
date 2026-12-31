@@ -10,7 +10,10 @@ export component Panel inherits Window {
     preferred-height: 680px;
     min-width: 1px; min-height: 1px;
     in property <Palette> p;
-    background: p.bg;
+    in property <bool> material-ready;
+    in property <color> material-tint: transparent;
+    private property <bool> use-material: material-ready && !compact && material-tint != transparent;
+    background: use-material ? material-tint : p.bg;
     default-font-size:14px;
     in property <[Entry]> folders;
     in property <[Chat]> sessions;
@@ -173,7 +176,7 @@ export component Panel inherits Window {
             left-pane := Rectangle {
                 x:0;
                 visible:!root.narrow || root.showing-projects;
-                background:root.p.bg;
+                background:root.use-material ? transparent : root.p.bg;
                 width:root.narrow ? parent.width : root.left*1px;
                 y:root.narrow?root.head:0px; height:max(0px,parent.height - self.y);
                 projects := ListView {
@@ -231,7 +234,7 @@ export component Panel inherits Window {
             }
         }
         if root.settings && !root.compact: Rectangle {
-            background:root.p.bg;
+            background:root.use-material ? transparent : root.p.bg;
             Text {x:14px;y:0;height:43px;text:"分栏设置";font-weight:600;font-size:15px;color:root.p.ink;vertical-alignment:center;}
             Action {p:root.p;x:parent.width - 57px;y:6px;width:50px;height:30px;caption:"完成";label:self.caption;triggered=>{root.settings=false;}}
             Flickable {

@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <dispatch/dispatch.h>
 #include <math.h>
@@ -21,12 +22,11 @@ typedef struct {
 typedef struct {
     CPRect frame, sidebar;
     double titlebar;
-    uint8_t measured, hostActive;
+    uint8_t measured;
 } CPReading;
 
 _Static_assert(sizeof(CPRect) == 16 && sizeof(CPReading) == 48, "Unexpected Rust bridge layout");
 _Static_assert(offsetof(CPReading, measured) == 40, "Unexpected sidebar flag offset");
-_Static_assert(offsetof(CPReading, hostActive) == 41, "Unexpected host focus offset");
 
 // Round inward. In particular, leave the native sidebar resize handle exposed.
 static CPRect CPPoints(CGRect rect) {
@@ -310,9 +310,76 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
 
 #pragma mark - Main-thread panel and menu
 
+// Slint's software renderer writes premultiplied BGRA. Softbuffer 0.4 on
+// macOS wraps that very buffer as BGRX. Restore the alpha metadata on our
+// own layer without copying pixels or reading any other window.
+static CGImageRef CPSoftwareImage(CALayer *layer) {
+    CGImageRef image = (__bridge CGImageRef)layer.contents;
+    if (!image || CFGetTypeID(image) != CGImageGetTypeID() ||
+        CGImageGetBitsPerPixel(image) != 32 || CGImageGetBitsPerComponent(image) != 8 ||
+        (CGImageGetBitmapInfo(image) & kCGBitmapByteOrderMask) != kCGBitmapByteOrder32Little ||
+        CGImageGetAlphaInfo(image) != kCGImageAlphaNoneSkipFirst) return NULL;
+    return image;
+}
+
+@interface CPBackdrop : NSVisualEffectView
+- (BOOL)attach:(NSView *)view;
+- (void)detach;
+@end
+
+@implementation CPBackdrop {
+    CALayer *_surface;
+}
+
+- (BOOL)attach:(NSView *)view {
+    if (_surface && _surface.superlayer == view.layer && self.superview == view.superview) return YES;
+    [self detach];
+    if (!view.superview) return NO;
+    for (CALayer *candidate in view.layer.sublayers) {
+        if (!CPSoftwareImage(candidate)) continue;
+        _surface = candidate;
+        [_surface addObserver:self forKeyPath:@"contents" options:0 context:&_surface];
+        self.material = NSVisualEffectMaterialMenu;
+        self.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        self.frame = view.frame;
+        [view.superview addSubview:self positioned:NSWindowBelow relativeTo:view];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)detach {
+    if (_surface) {
+        [_surface removeObserver:self forKeyPath:@"contents" context:&_surface];
+        _surface = nil;
+    }
+    [self removeFromSuperview];
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (context != &_surface) {
+        [super observeValueForKeyPath:path ofObject:object change:change context:context];
+        return;
+    }
+    CGImageRef source = CPSoftwareImage(_surface);
+    if (!source || self.hidden) return; // Also skips our own premultiplied image.
+    CGImageRef rgba = CGImageCreate(CGImageGetWidth(source), CGImageGetHeight(source), 8, 32,
+        CGImageGetBytesPerRow(source), CGImageGetColorSpace(source),
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst,
+        CGImageGetDataProvider(source), NULL, false, CGImageGetRenderingIntent(source));
+    if (rgba) {
+        _surface.contents = (__bridge id)rgba;
+        CGImageRelease(rgba);
+    }
+}
+@end
+
 @interface CPPaneBridge : NSObject
 - (instancetype)initWithView:(NSView *)view;
 - (BOOL)sample:(CPReading *)reading;
+- (BOOL)material:(BOOL)enabled dark:(BOOL)dark;
 - (void)place:(CPRect)rect;
 - (void)hide;
 - (BOOL)open:(NSString *)link;
@@ -323,6 +390,8 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
 @implementation CPPaneBridge {
     __weak NSView *_view;
     __weak NSWindow *_configured;
+    CPBackdrop *_backdrop;
+    BOOL _hostActive;
     NSStatusItem *_status;
     NSMenuItem *_toggle;
     NSMenu *_previousMenu;
@@ -391,6 +460,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
 }
 
 - (void)invalidate {
+    [_backdrop detach];
     if (_commandMenu && NSApp.mainMenu == _commandMenu) NSApp.mainMenu = _previousMenu;
     if (_status) {
         _status.menu = nil;
@@ -484,7 +554,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     if (_covered || _measurement.kind == CPHidden) return NO;
 
     *reading = (CPReading){0};
-    reading->hostActive = front.processIdentifier == _host.processIdentifier;
+    _hostActive = front.processIdentifier == _host.processIdentifier;
     reading->frame = CPPoints(frame);
     reading->titlebar = [NSWindow frameRectForContentRect:NSZeroRect
                                                styleMask:NSWindowStyleMaskTitled].size.height;
@@ -497,6 +567,21 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
             reading->measured = 1;
         }
     }
+    return YES;
+}
+
+- (BOOL)material:(BOOL)enabled dark:(BOOL)dark {
+    if (!enabled) {
+        if (_backdrop && !_backdrop.hidden) _backdrop.hidden = YES;
+        return NO;
+    }
+    if (!_backdrop) _backdrop = [[CPBackdrop alloc] initWithFrame:NSZeroRect];
+    if (![_backdrop attach:_view]) return NO;
+    if (_backdrop.hidden) _backdrop.hidden = NO;
+    NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+    if (![_backdrop.appearance.name isEqual:name]) _backdrop.appearance = [NSAppearance appearanceNamed:name];
+    NSVisualEffectState state = _hostActive ? NSVisualEffectStateActive : NSVisualEffectStateInactive;
+    if (_backdrop.state != state) _backdrop.state = state;
     return YES;
 }
 
@@ -587,6 +672,10 @@ void cp_macos_drop(void *context) {
 
 uint8_t cp_macos_sample(void *context, CPReading *out) {
     @autoreleasepool { return [(__bridge CPPaneBridge *)context sample:out]; }
+}
+
+uint8_t cp_macos_material(void *context, uint8_t enabled, uint8_t dark) {
+    @autoreleasepool { return [(__bridge CPPaneBridge *)context material:enabled dark:dark]; }
 }
 
 void cp_macos_place(void *context, CPRect rect) {
