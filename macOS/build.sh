@@ -13,7 +13,7 @@ bin="$app/Contents/MacOS/CodexPanes"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 target=arm64-apple-macosx13.0
 export MACOSX_DEPLOYMENT_TARGET=13.0
-xcrun swiftc -target "$target" -swift-version 5 -parse-as-library -O macOS/App.swift macOS/Catalog.swift macOS/PaneView.swift -framework AppKit -framework SwiftUI -lsqlite3 -o "$bin"
+xcrun swiftc -target "$target" -swift-version 5 -parse-as-library -O macOS/App.swift macOS/Catalog.swift macOS/PaneLayout.swift macOS/NativeSidebar.swift macOS/PaneScroll.swift macOS/PaneView.swift -framework AppKit -framework SwiftUI -lsqlite3 -o "$bin"
 test "$(lipo -archs "$bin")" = "arm64"
 file "$bin"
 cp macOS/Info.plist "$app/Contents/Info.plist"

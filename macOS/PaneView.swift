@@ -1,53 +1,41 @@
 import AppKit
 import SwiftUI
 
-// Keep Codex's appearance hints separate from the panel's local preferences.
-private struct PaneTheme: Equatable, Sendable {
-    var mode = "system"
-    var rgb: [String: Int] = [:]
+// Opaque fills keep row and section colors stable across selection states.
+private func blend(_ base: Int, _ tint: Int, _ amount: Double) -> Int {
+    func channel(_ shift: Int) -> Int {
+        let a = Double((base >> shift) & 255), b = Double((tint >> shift) & 255)
+        return Int((a + (b - a) * amount).rounded()) << shift
+    }
+    return channel(16) | channel(8) | channel(0)
+}
 
-    static func read() -> Self {
-        let configuredHome = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? ""
-        let home = configuredHome.isEmpty
-            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-            : URL(fileURLWithPath: configuredHome, isDirectory: true)
-        let file = home.appendingPathComponent("config.toml")
-        guard let info = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-              info.isRegularFile == true, let bytes = info.fileSize, bytes < 8_388_608,
-              let source = try? String(contentsOf: file, encoding: .utf8) else { return Self() }
-        var result = Self()
-        var prefix = ""
-        for part in source.split(whereSeparator: \.isNewline) {
-            guard part.utf8.count <= 256 else { continue }
-            let line = part.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("[") {
-                prefix = line.dropFirst().prefix { $0 != "]" }
-                    .filter { !$0.isWhitespace && $0 != "\"" && $0 != "'" }.lowercased() + "."
-                continue
-            }
-            guard (prefix.isEmpty || prefix.hasPrefix("desktop.")), let split = line.firstIndex(of: "=") else { continue }
-            let key = prefix + line[..<split].trimmingCharacters(in: .whitespaces).lowercased()
-            guard key == "desktop.appearancetheme" || key.hasPrefix("desktop.appearancedarkchrometheme.")
-                    || key.hasPrefix("desktop.appearancelightchrometheme.") else { continue }
-            let rhs = line[line.index(after: split)...].trimmingCharacters(in: .whitespaces)
-            guard let quote = rhs.first, quote == "\"" || quote == "'",
-                  let end = rhs.dropFirst().firstIndex(of: quote) else { continue }
-            let value = rhs[rhs.index(after: rhs.startIndex)..<end].lowercased()
-            if key == "desktop.appearancetheme", ["system", "light", "dark"].contains(value) {
-                result.mode = value
-            } else if (key.hasSuffix(".surface") || key.hasSuffix(".ink")), value.count == 7,
-                      value.first == "#", let color = Int(value.dropFirst(), radix: 16) {
-                result.rgb[key] = color
+private extension PaneTheme {
+    static let defaultDark = macSurface(true)
+    static let defaultLight = macSurface(false)
+
+    // Match the Mac window surface when the desktop uses its default chrome.
+    // Explicit desktop colors take precedence over system colors.
+    static func macSurface(_ dark: Bool) -> Int {
+        var result = dark ? 0x1e1e1e : 0xffffff
+        NSAppearance(named: dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            if let c = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) {
+                func byte(_ x: CGFloat) -> Int { Int((min(1, max(0, x)) * 255).rounded()) }
+                result = (byte(c.redComponent) << 16) | (byte(c.greenComponent) << 8) | byte(c.blueComponent)
             }
         }
         return result
     }
 
-    func palette(_ preference: String, system: ColorScheme) -> PanePalette {
-        let resolved = preference == "auto" ? mode : preference
-        let dark = resolved == "dark" || (resolved != "light" && system == .dark)
+    func palette(system: ColorScheme) -> PanePalette {
+        let dark = mode == "dark" || (mode != "light" && system == .dark)
         let key = dark ? "desktop.appearancedarkchrometheme." : "desktop.appearancelightchrometheme."
-        let bg = rgb[key + "surface"] ?? (dark ? 0x111111 : 0xffffff)
+        let bg: Int
+        if let surface = rgb[key + "surface"] {
+            bg = blend(surface, 0, dark ? 0.06 : 0.023)
+        } else {
+            bg = blend(dark ? Self.defaultDark : Self.defaultLight, dark ? 0xffffff : 0, dark ? 0.017 : 0.023)
+        }
         var fg = rgb[key + "ink"] ?? (dark ? 0xfcfcfc : 0x111111)
         func luma(_ c: Int) -> Double {
             let red = Double((c >> 16) & 255) * 0.213
@@ -55,27 +43,31 @@ private struct PaneTheme: Equatable, Sendable {
             return red + green + Double(c & 255) * 0.072
         }
         if abs(luma(fg) - luma(bg)) < 100 { fg = luma(bg) > 128 ? 0x111111 : 0xfcfcfc }
-        return PanePalette(dark: dark, background: Color(paneRGB: bg, shade: dark ? 0.94 : 0.977),
-                           ink: Color(paneRGB: fg))
+        return PanePalette(dark: dark, surface: bg, foreground: fg)
     }
 }
 
 private extension Color {
-    init(paneRGB value: Int, shade: Double = 1) {
-        func channel(_ shift: Int) -> Double { Double((value >> shift) & 255) / 255 * shade }
+    init(paneRGB value: Int) {
+        func channel(_ shift: Int) -> Double { Double((value >> shift) & 255) / 255 }
         self.init(.sRGB, red: channel(16), green: channel(8), blue: channel(0), opacity: 1)
     }
 }
 
 private struct PanePalette {
     let dark: Bool
-    let background: Color
-    let ink: Color
-    var text: Color { ink.opacity(0.82) }
-    var muted: Color { ink.opacity(0.59) }
-    var line: Color { ink.opacity(0.10) }
-    var field: Color { ink.opacity(0.055) }
-    var selected: Color { ink.opacity(0.095) }
+    let surface: Int
+    let foreground: Int
+    func tint(_ amount: Double) -> Color { Color(paneRGB: blend(surface, foreground, amount)) }
+    var ink: Color { Color(paneRGB: foreground) }
+    var background: Color { Color(paneRGB: surface) }
+    var text: Color { tint(0.80) }
+    var sub: Color { tint(0.78) }
+    var muted: Color { tint(0.59) }
+    var line: Color { tint(0.095) }
+    var field: Color { tint(0.048) }
+    var hover: Color { tint(0.055) }
+    var selected: Color { tint(0.08) }
 }
 
 private struct PaneSwatch: Identifiable {
@@ -83,7 +75,12 @@ private struct PaneSwatch: Identifiable {
     let label: String
     let dark: Int
     let light: Int
-    func ink(_ palette: PanePalette) -> Color { Color(paneRGB: palette.dark ? dark : light) }
+    func ink(_ palette: PanePalette, strength: Double = 1) -> Color {
+        Color(paneRGB: blend(palette.surface, palette.dark ? dark : light, strength))
+    }
+    func band(_ palette: PanePalette, hovered: Bool = false) -> Color {
+        ink(palette, strength: palette.dark ? (hovered ? 0.22 : 0.15) : (hovered ? 0.16 : 0.105))
+    }
 
     static let choices = [
         Self(id: "gray", label: "灰色", dark: 0xbcc1ca, light: 0x555e69),
@@ -199,15 +196,14 @@ private enum PaneRead {
 struct PaneView: View {
     @ObservedObject var window: PaneWindow
     @Environment(\.colorScheme) private var systemScheme
-    @AppStorage("panes.theme") private var themeChoice = "auto"
-    @AppStorage("panes.projectWidth") private var projectWidth: Double = 168
+    @AppStorage("panes.splitRatio") private var splitRatio: Double = 0
     @AppStorage("panes.oldestFirst") private var oldestFirst = false
     @AppStorage("panes.collapseOnOpen") private var collapseOnOpen = false
     @State private var folds = UserDefaults.standard.dictionary(forKey: "panes.folds") as? [String: Bool] ?? [:]
     @State private var colors = UserDefaults.standard.dictionary(forKey: "panes.colors") as? [String: String] ?? [:]
     @State private var automatic = UserDefaults.standard.dictionary(forKey: "panes.autoColors") as? [String: String] ?? [:]
     @State private var index = PaneIndex()
-    @State private var theme = PaneTheme()
+    @State private var showingProjects = false
     @State private var visible: [PaneIndex.Row] = []
     @State private var active: String?
     @State private var filter = PaneFilter.all
@@ -225,7 +221,10 @@ struct PaneView: View {
     @GestureState private var dragging: CGFloat = 0
     @FocusState private var searchFocused: Bool
 
-    private var palette: PanePalette { theme.palette(themeChoice, system: systemScheme) }
+    private var palette: PanePalette { window.theme.palette(system: systemScheme) }
+    private var scale: CGFloat { window.theme.scale }
+    private var bodySize: CGFloat { window.theme.fontSize }
+    private var captionSize: CGFloat { max(10, 12 * scale) }
 
     var body: some View {
         ZStack {
@@ -238,27 +237,18 @@ struct PaneView: View {
             if settings { preferences.background(palette.background) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .font(.system(size: 13))
+        .font(.system(size: bodySize))
         .foregroundColor(palette.text)
         .environment(\.colorScheme, palette.dark ? .dark : .light)
         .background(shortcuts)
         .onChange(of: term) { _ in filterChats() }
         .onChange(of: filter) { _ in filterChats() }
         .onChange(of: oldestFirst) { _ in filterChats() }
-        .onExitCommand { escape() }
         .task(id: window.compact) {
             guard !window.compact else { return }
             while !Task.isCancelled {
                 if !accountRequired { await reload() }
                 do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
-            }
-        }
-        .task(id: window.compact) {
-            guard !window.compact else { return }
-            while !Task.isCancelled {
-                let next = await Task.detached(priority: .utility) { PaneTheme.read() }.value
-                if next != theme { theme = next }
-                do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
             }
         }
     }
@@ -327,6 +317,7 @@ struct PaneView: View {
     }
 
     private func select(_ next: PaneFilter) {
+        showingProjects = false
         filter = next
         closeSearch()
     }
@@ -334,6 +325,7 @@ struct PaneView: View {
     private func showSearch() {
         guard !accountRequired else { return }
         settings = false
+        showingProjects = false
         searching = true
         DispatchQueue.main.async { searchFocused = true }
     }
@@ -347,23 +339,26 @@ struct PaneView: View {
     private func escape() {
         if settings { settings = false }
         else if searching { closeSearch() }
-        else if window.attached { window.toggleCompact() }
+        else if showingProjects { showingProjects = false }
     }
 
     private func openChat(_ row: PaneIndex.Row) {
         active = row.id
         window.openChat(row.id)
-        if collapseOnOpen && window.attached && !window.compact { window.toggleCompact() }
+        if collapseOnOpen && !window.compact { window.toggleCompact() }
     }
 
     private func createChat(_ id: String) {
         guard !id.isEmpty else { return }
         window.newChat(id)
-        if collapseOnOpen && window.attached && !window.compact { window.toggleCompact() }
+        if collapseOnOpen && !window.compact { window.toggleCompact() }
     }
 
     private var shortcuts: some View {
         ZStack {
+            if settings || searching || showingProjects {
+                Button("", action: escape).keyboardShortcut(.cancelAction)
+            }
             Button("", action: showSearch).keyboardShortcut("f", modifiers: .command)
             Button("", action: showSearch).keyboardShortcut("k", modifiers: .command)
             Button("") { Task { await reload() } }.keyboardShortcut("r", modifiers: .command)
@@ -382,12 +377,23 @@ struct PaneView: View {
 
     private var columns: some View {
         GeometryReader { proxy in
-            let limit = max(118, min(480, proxy.size.width - 203))
-            let start = min(max(118, CGFloat(projectWidth)), limit)
-            HStack(spacing: 0) {
-                projectList.frame(width: min(limit, max(118, start + dragging)))
-                divider(start, limit: limit).zIndex(1)
-                conversationList
+            let split = PaneColumns(width: proxy.size.width, scale: scale)
+            if split.narrow {
+                VStack(spacing: 0) {
+                    toolbar(width: proxy.size.width, narrow: true)
+                    if showingProjects { projectList(compact: false) } else { conversationList }
+                }
+            } else {
+                let left = split.projectWidth(ratio: splitRatio, offset: dragging)
+                HStack(spacing: 0) {
+                    projectList(compact: left < 142 * scale).frame(width: left)
+                    divider(split).zIndex(1)
+                    VStack(spacing: 0) {
+                        toolbar(width: proxy.size.width - left - 1, narrow: false)
+                        conversationList
+                    }
+                }
+                .onAppear { showingProjects = false }
             }
         }
         .opacity(settings ? 0 : 1)
@@ -395,65 +401,82 @@ struct PaneView: View {
         .accessibilityHidden(settings)
     }
 
-    private func divider(_ start: CGFloat, limit: CGFloat) -> some View {
+    private func divider(_ split: PaneColumns) -> some View {
         let gesture = DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .updating($dragging) { value, offset, _ in offset = value.translation.width }
-            .onEnded { value in projectWidth = Double(min(limit, max(118, start + value.translation.width))) }
+            .onEnded { value in
+                let width = split.projectWidth(ratio: splitRatio, offset: value.translation.width)
+                splitRatio = width / split.total
+            }
         return palette.line.frame(width: 1)
             .overlay {
                 Color.clear.frame(width: 7).contentShape(Rectangle())
-                    .onTapGesture(count: 2) { projectWidth = 168 }
+                    .onTapGesture(count: 2) { splitRatio = 0 }
                     .gesture(gesture)
                     .onHover { over in (over ? NSCursor.resizeLeftRight : NSCursor.arrow).set() }
-                    .help("拖动调整分栏宽度，双击恢复")
+                    .help("拖动调整分栏宽度，双击恢复自动比例")
             }
     }
 
-    private var projectList: some View {
+    private func projectList(compact: Bool) -> some View {
         ScrollView {
-            LazyVStack(spacing: 11) {
+            LazyVStack(spacing: 0) {
                 ForEach(index.groups) { group in
                     let folded = folds[group.id] ?? group.collapsed
+                    let highlighted = filter == .group(group.id) ||
+                        (folded && group.projects.contains { filter == .project($0.id) })
                     VStack(spacing: 0) {
-                        if !group.id.isEmpty { groupHeader(group, folded: folded) }
+                        if !group.id.isEmpty {
+                            groupHeader(group, folded: folded, focused: highlighted, compact: compact)
+                                .padding(.bottom, 2)
+                        }
                         if !folded || group.id.isEmpty {
-                            ForEach(group.projects) { project in projectRow(project) }
+                            ForEach(group.projects) { project in
+                                projectRow(project, compact: compact, highlighted: highlighted)
+                            }
                         }
                     }
+                    .padding(.bottom, (folded ? 4 : 12) * scale)
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 8)
+            .padding(.leading, 8).padding(.trailing, 7)
+            .padding(.vertical, 7 * scale)
+            .paneScroller()
         }
     }
 
-    private func groupHeader(_ group: PaneGroup, folded: Bool) -> some View {
-        let color = swatch(group.id).ink(palette)
-        let focused = filter == .group(group.id) || (folded && group.projects.contains { filter == .project($0.id) })
-        let opacity = overGroup == group.id ? 0.22 : (palette.dark ? 0.15 : 0.105)
+    private func groupHeader(_ group: PaneGroup, folded: Bool, focused: Bool, compact: Bool) -> some View {
+        let paint = swatch(group.id)
+        let color = paint.ink(palette)
+        let onColor = Color(paneRGB: palette.dark ? 0x121417 : 0xffffff)
         return HStack(spacing: 0) {
             Button {
                 folds[group.id] = !folded
                 UserDefaults.standard.set(folds, forKey: "panes.folds")
             } label: {
                 Image(systemName: folded ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 25, height: 34).contentShape(Rectangle())
+                    .font(.system(size: 11 * scale, weight: .semibold))
+                    .frame(width: (compact ? 22 : 26) * scale, height: 36 * scale)
+                    .contentShape(Rectangle())
             }
             .help((folded ? "展开" : "折叠") + group.name)
             Button { select(.group(group.id)) } label: {
                 HStack(spacing: 4) {
-                    Text(group.name).fontWeight(.semibold).lineLimit(1)
+                    Text(group.name).font(.system(size: compact ? 13 * scale : bodySize, weight: .semibold))
+                        .lineLimit(1)
                     Spacer(minLength: 0)
-                    Text(String(group.projects.count)).font(.system(size: 11)).monospacedDigit()
+                    if !compact {
+                        Text(String(group.projects.count)).font(.system(size: captionSize)).monospacedDigit()
+                    }
                 }
-                .padding(.trailing, 9).frame(height: 34).contentShape(Rectangle())
+                .padding(.trailing, 9).frame(height: 36 * scale).contentShape(Rectangle())
             }
             .help("查看「\(group.name)」的全部会话，右键更改颜色")
         }
         .buttonStyle(.plain)
-        .foregroundColor(focused ? palette.background : color)
-        .background(color.opacity(focused ? 1 : opacity), in: RoundedRectangle(cornerRadius: 8))
+        .foregroundColor(focused ? onColor : color)
+        .background(focused ? color : paint.band(palette, hovered: overGroup == group.id),
+                    in: RoundedRectangle(cornerRadius: 8))
         .onHover { over in overGroup = over ? group.id : nil }
         .contextMenu { colorMenu(group.id) }
     }
@@ -480,36 +503,46 @@ struct PaneView: View {
         }
     }
 
-    private func projectRow(_ project: PaneProject) -> some View {
+    private func projectRow(_ project: PaneProject, compact: Bool, highlighted: Bool) -> some View {
         let hovered = overProject == project.id
         let selected = filter == .project(project.id)
-        let color = swatch(project.sectionID).ink(palette)
+        let paint = swatch(project.sectionID)
         let count = index.counts[project.id] ?? 0
+        let showNew = hovered && !project.id.isEmpty
         return HStack(spacing: 0) {
             if !project.sectionID.isEmpty {
-                color.opacity(0.75).frame(width: 1.5).padding(.leading, 12).padding(.trailing, 6)
+                paint.ink(palette, strength: highlighted ? 1 : 0.76)
+                    .frame(width: 2).padding(.leading, 12).padding(.trailing, compact ? 4 : 10)
             }
-            HStack(spacing: 0) {
-                Button { select(.project(project.id)) } label: {
-                    HStack(spacing: 0) {
-                        Text(project.name).lineLimit(1).truncationMode(.tail)
-                            .fontWeight(selected ? .semibold : .regular)
-                        Spacer(minLength: 0)
-                        if !hovered || project.id.isEmpty {
-                            Text(String(count)).font(.system(size: 11)).monospacedDigit()
-                                .foregroundColor(palette.muted).padding(.leading, 4).padding(.trailing, 9)
-                        }
+            Button { select(.project(project.id)) } label: {
+                HStack(spacing: 0) {
+                    if project.sectionID.isEmpty {
+                        Image(systemName: "bubble.left").foregroundColor(palette.muted).padding(.trailing, 8)
                     }
-                    .padding(.leading, 9)
-                    .frame(height: 33).contentShape(Rectangle())
+                    Text(project.name).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
+                        .font(.system(size: (compact ? 13 : 14) * scale, weight: selected ? .semibold : .regular))
+                        .foregroundColor(selected ? palette.ink : palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !compact || showNew {
+                        Text(count > 0 && !showNew ? String(count) : "")
+                            .font(.system(size: captionSize)).monospacedDigit()
+                            .foregroundColor(palette.muted).fixedSize()
+                            .frame(minWidth: 18 * scale, alignment: .trailing).padding(.leading, 4)
+                    }
                 }
-                .help(project.name + " · \(count) 条会话" + (project.id.isEmpty ? "" : "\n" + project.id))
-                if hovered && !project.id.isEmpty {
+                .padding(.leading, 8).padding(.trailing, 8).padding(.vertical, 5 * scale)
+                .frame(minHeight: 33 * scale).contentShape(Rectangle())
+            }
+            .help(project.name + " · \(count) 条会话" + (project.id.isEmpty ? "" : "\n" + project.id))
+            .background(selected ? paint.band(palette) : (hovered ? palette.hover : Color.clear),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .trailing) {
+                if showNew {
                     icon("square.and.pencil", help: "在「\(project.name)」中新建会话") { createChat(project.id) }
                 }
             }
-            .background(selected ? palette.selected : (hovered ? palette.field : Color.clear),
-                        in: RoundedRectangle(cornerRadius: 7))
+            .padding(.vertical, scale)
         }
         .buttonStyle(.plain)
         .contentShape(Rectangle())
@@ -538,7 +571,6 @@ struct PaneView: View {
 
     private var conversationList: some View {
         VStack(spacing: 0) {
-            toolbar
             if failed && index.source != nil {
                 HStack(spacing: 6) {
                     Text("同步失败，保留上次列表").font(.caption).foregroundColor(palette.muted)
@@ -551,18 +583,18 @@ struct PaneView: View {
                 emptyState
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(visible) { row in
                             if row.showDay {
-                                Text(row.day).font(.system(size: 11)).foregroundColor(palette.muted)
-                                    .padding(.leading, 9).padding(.top, 8).padding(.bottom, 5)
+                                Text(row.day).font(.system(size: captionSize)).foregroundColor(palette.muted)
+                                    .padding(.leading, 10).frame(height: 29 * scale, alignment: .leading)
                             }
-                            conversationRow(row)
+                            conversationRow(row).padding(.vertical, scale)
                         }
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 13)
+                    .padding(.horizontal, 8)
                     .padding(.bottom, 14)
+                    .paneScroller()
                 }
                 .id(filter).id(term).id(oldestFirst)
             }
@@ -570,30 +602,40 @@ struct PaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 3) {
-            Button { select(.all) } label: {
-                HStack(spacing: 6) {
-                    Text("全部").font(.system(size: 13, weight: .semibold))
-                    Text(String(index.rows.count)).font(.system(size: 11))
-                        .monospacedDigit().foregroundColor(palette.muted)
+    private func toolbar(width: CGFloat, narrow: Bool) -> some View {
+        let tight = width < (narrow ? 260 : 215) * scale
+        return HStack(spacing: tight ? 1 : 4) {
+            if narrow && !searching {
+                icon(showingProjects ? "list.bullet" : "folder", help: showingProjects ? "返回会话" : "选择项目") {
+                    showingProjects.toggle()
                 }
-                .fixedSize().padding(.leading, 6).padding(.trailing, 4)
-                .frame(height: 31).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("清除筛选，显示全部会话")
+            if !searching || !tight {
+                Button { select(.all) } label: {
+                    HStack(spacing: 7) {
+                        Text("全部").font(.system(size: tight ? min(14, bodySize) : bodySize, weight: .semibold))
+                        if width >= (narrow ? 268 : 228) * scale + CGFloat(String(index.rows.count).count) * 7 {
+                            Text(String(index.rows.count)).font(.system(size: captionSize))
+                                .monospacedDigit().foregroundColor(palette.muted)
+                        }
+                    }
+                    .fixedSize().padding(.horizontal, tight ? 3 : 8)
+                    .frame(height: 34).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("清除筛选，显示全部会话")
+            }
             if searching {
                 searchField
             } else {
                 Spacer(minLength: 0)
                 icon("magnifyingglass", help: "搜索会话或项目（⌘F / ⌘K）", action: showSearch)
                 icon("gearshape", help: "分栏设置") { settings = true }
-                icon("minus", help: window.attached ? "收起分栏（Esc）" : "最小化") { window.toggleCompact() }
+                icon("minus", help: "收起分栏") { window.toggleCompact() }
             }
         }
-        .padding(.horizontal, 9)
-        .frame(height: 50)
+        .padding(.horizontal, tight ? 4 : 8)
+        .frame(height: max(42, 52 * scale))
     }
 
     private func icon(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -602,9 +644,9 @@ struct PaneView: View {
 
     private var searchField: some View {
         HStack(spacing: 4) {
-            Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundColor(palette.muted)
+            Image(systemName: "magnifyingglass").font(.system(size: captionSize)).foregroundColor(palette.muted)
             TextField("搜索会话或项目", text: $term)
-                .textFieldStyle(.plain).font(.system(size: 12)).focused($searchFocused)
+                .textFieldStyle(.plain).font(.system(size: 13 * scale)).focused($searchFocused)
                 .onSubmit {
                     if let row = visible.first { openChat(row) }
                 }
@@ -623,23 +665,23 @@ struct PaneView: View {
 
     private func conversationRow(_ row: PaneIndex.Row) -> some View {
         let selected = active == row.id
-        let fill = selected ? palette.selected : (overChat == row.id ? palette.field : Color.clear)
+        let fill = selected ? palette.selected : (overChat == row.id ? palette.hover : Color.clear)
         return Button { openChat(row) } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6 * scale) {
                 Text(row.title).lineLimit(1)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .font(.system(size: bodySize, weight: selected ? .semibold : .regular))
                     .foregroundColor(selected ? palette.ink : palette.text)
-                HStack(spacing: 5) {
-                    Image(systemName: "folder").font(.system(size: 10, weight: .medium))
-                        .foregroundColor(swatch(row.sectionID).ink(palette))
+                HStack(spacing: 6) {
+                    Image(systemName: "folder").font(.system(size: captionSize))
+                        .foregroundColor(swatch(row.sectionID).ink(palette, strength: palette.dark ? 0.83 : 0.88))
                     Text(row.projectName).lineLimit(1)
                     Spacer(minLength: 2)
                     Text(row.clock).monospacedDigit().fixedSize()
                 }
-                .font(.system(size: 11)).foregroundColor(palette.muted)
+                .font(.system(size: captionSize)).foregroundColor(palette.muted)
             }
-            .padding(.horizontal, 11)
-            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 66 * scale, alignment: .leading)
             .background(fill, in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
@@ -673,7 +715,7 @@ struct PaneView: View {
             HStack {
                 Text("选择会话范围").font(.headline).foregroundColor(palette.ink)
                 Spacer()
-                icon("minus", help: window.attached ? "收起分栏" : "最小化") { window.toggleCompact() }
+                icon("minus", help: "收起分栏") { window.toggleCompact() }
             }
             Text("无法确认当前账号。请从 Codex 重新启动分栏，或仅本次查看这台 Mac 上所有账号和旧记录的会话标题。")
                 .fixedSize(horizontal: false, vertical: true)
@@ -706,27 +748,15 @@ struct PaneView: View {
             .padding(.horizontal, 16).frame(height: 44)
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    layoutControls
+                    layoutStatus
                     Toggle("打开会话后自动收起浮层", isOn: $collapseOnOpen)
                         .toggleStyle(.checkbox)
-                    Text("外观").font(.caption).foregroundColor(palette.muted)
-                    Picker("外观", selection: $themeChoice) {
-                        Text("跟随 ChatGPT").tag("auto")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
                     listPreferences
                 }
                 .padding(.horizontal, 16).padding(.bottom, 16)
             }
             HStack {
-                Button("恢复默认尺寸") {
-                    projectWidth = 168
-                    window.width = 440
-                    window.topGap = 150
-                    window.bottomGap = 88
-                }
+                Button("恢复默认分栏比例") { splitRatio = 0 }
                 Spacer()
                 Button("退出分栏") { window.quit() }
             }
@@ -735,30 +765,21 @@ struct PaneView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var layoutControls: some View {
-        Group {
-            Picker("显示方式", selection: Binding(get: { window.attached }, set: { window.setAttached($0) })) {
-                Text("浮层").tag(true)
-                Text("独立窗口").tag(false)
+    @ViewBuilder private var layoutStatus: some View {
+        switch window.sidebar {
+        case .measured:
+            Label("已同步 ChatGPT 侧栏滚动区", systemImage: "checkmark.circle")
+                .font(.callout).foregroundColor(palette.muted)
+        case .needsAccess:
+            VStack(alignment: .leading, spacing: 8) {
+                Text("当前按窗口尺寸估算。允许辅助功能访问后，分栏可实时跟随原生滚动区。")
+                    .font(.callout).foregroundColor(palette.muted).fixedSize(horizontal: false, vertical: true)
+                Button("设置辅助功能权限") { window.requestSidebarAccess() }
             }
-            .pickerStyle(.segmented).labelsHidden()
-            Text(window.attached ? "拖动滑块，为 Codex 顶部导航和底部账号菜单留出空间。按 Esc 可收起浮层。"
-                 : "在独立窗口中拖动边缘调整大小。浮层尺寸会保留到下次吸附。")
-                .font(.caption).foregroundColor(palette.muted).fixedSize(horizontal: false, vertical: true)
-            slider("面板宽度", value: $window.width, range: 344...650)
-            slider("顶部留白", value: $window.topGap, range: 48...350)
-            slider("底部留白", value: $window.bottomGap, range: 72...260)
+        case .hidden, .unavailable:
+            Text("等待识别 ChatGPT 侧栏滚动区，暂按窗口尺寸调整。")
+                .font(.callout).foregroundColor(palette.muted).fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
-        HStack(spacing: 10) {
-            Text(title).frame(width: 62, alignment: .leading)
-            Slider(value: value, in: range, step: 1).accessibilityLabel(title)
-            Text(String(Int(value.wrappedValue.rounded()))).font(.caption).monospacedDigit()
-                .foregroundColor(palette.muted).frame(width: 32, alignment: .trailing)
-        }
-        .disabled(!window.attached)
     }
 
     private var listPreferences: some View {
@@ -797,9 +818,9 @@ private struct PaneIcon: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: symbol == "xmark" ? 11 : 14, weight: .medium))
-                .foregroundColor(hovered ? palette.ink : palette.text)
-                .frame(width: 29, height: 29)
+            Image(systemName: symbol).font(.system(size: symbol == "xmark" ? 12 : 16))
+                .foregroundColor(hovered ? palette.ink : palette.sub)
+                .frame(width: symbol == "square.and.pencil" ? 26 : 32, height: 30)
                 .background(hovered ? palette.selected : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
         }

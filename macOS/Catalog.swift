@@ -175,6 +175,19 @@ private struct Sidebar {
 }
 
 enum PaneCatalog {
+    // This preference can live in an Electron scope separate from the
+    // current account. Never guess between conflicting saved layouts.
+    static func sidebarWidth(in home: URL) -> CGFloat? {
+        guard let db = try? IndexDB(home.appendingPathComponent(".codex-global-state.sqlite")),
+              let rows = try? db.rows("""
+                  SELECT DISTINCT value FROM settings
+                  WHERE key='sidebar-width' AND length(value) BETWEEN 1 AND 32 LIMIT 2
+                  """),
+              rows.count == 1, let width = Double(rows[0][0]), (160...1600).contains(width)
+        else { return nil }
+        return width
+    }
+
     static func read(includeAllLocal: Bool) throws -> PaneSnapshot {
         try read(includeAllLocal: includeAllLocal, environment: ProcessInfo.processInfo.environment)
     }

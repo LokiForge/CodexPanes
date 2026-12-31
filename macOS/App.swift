@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import SwiftUI
 
@@ -11,7 +12,7 @@ final class PanesApplication: NSObject, NSApplicationDelegate {
         let app = NSApplication.shared
         let delegate = PanesApplication()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(.accessory)
         withExtendedLifetime(delegate) { app.run() }
     }
 
@@ -22,10 +23,6 @@ final class PanesApplication: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         window.reveal()
         return false
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        window.rememberFrame()
     }
 }
 
@@ -67,53 +64,63 @@ private struct EdgeTab: View {
 @MainActor
 final class PaneWindow: NSObject, ObservableObject {
     @Published private(set) var compact = false
-    @Published private(set) var attached = false
-    @Published var width: Double = 440 { didSet { defaults.set(width, forKey: "window.width") } }
-    @Published var topGap: Double = 150 { didSet { defaults.set(topGap, forKey: "window.top") } }
-    @Published var bottomGap: Double = 88 { didSet { defaults.set(bottomGap, forKey: "window.bottom") } }
-
-    private let defaults = UserDefaults.standard
+    @Published private(set) var theme = PaneTheme()
+    @Published private(set) var sidebar: NativeSidebar.Reading = .unavailable
+    private let reader = NativeSidebar()
+    private var sampling = false
+    private var nextSample = Date.distantPast
     private let workspace = NSWorkspace.shared
-    private let regularStyle: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-    private lazy var main = SidebarWindow(contentRect: NSRect(x: 0, y: 0, width: 504, height: 700),
-                                          styleMask: regularStyle, backing: .buffered, defer: false)
+    private lazy var main = SidebarWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 700),
+                                          styleMask: .borderless, backing: .buffered, defer: false)
     private lazy var tab = SidebarWindow(contentRect: NSRect(x: 0, y: 0, width: 38, height: 58),
                                          styleMask: .borderless, backing: .buffered, defer: false)
+    private let titleBar = NSWindow.frameRect(forContentRect: .zero, styleMask: .titled).height
     private var status: NSStatusItem?
     private var host: NSRunningApplication?
-    private var timer: Timer?
-    private var canExpand = true
+    private var collapsedByUser = false
+    private var nextLookup = Date.distantPast
 
     func start() {
-        defaults.register(defaults: ["window.width": 440.0, "window.top": 150.0,
-                                     "window.bottom": 88.0, "window.attach": true])
-        width = min(650, max(344, defaults.double(forKey: "window.width")))
-        topGap = min(350, max(48, defaults.double(forKey: "window.top")))
-        bottomGap = min(260, max(72, defaults.double(forKey: "window.bottom")))
         // Keep the list mounted when collapsed, so selections, scroll and search survive.
         let content = ClickableHost(rootView: PaneView(window: self))
         content.sizingOptions = []
         main.contentView = content
         main.title = "Codex Panes"
-        main.isReleasedWhenClosed = false
-        main.isRestorable = false
-        main.contentMinSize = NSSize(width: 344, height: 240)
+        configure(main)
         let edge = ClickableHost(rootView: EdgeTab { [weak self] in self?.toggleCompact() })
         edge.sizingOptions = []
         tab.contentView = edge
-        tab.isReleasedWhenClosed = false
-        tab.isRestorable = false
-        tab.backgroundColor = .clear
-        tab.isOpaque = false
-        tab.hasShadow = false
-        tab.level = .floating
-        tab.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        configure(tab)
         installMenus()
         workspace.notificationCenter.addObserver(self, selector: #selector(activeAppChanged(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
-        restoreFrame()
-        if defaults.bool(forKey: "window.attach"), connect() { return }
-        showStandalone()
+        let update = Timer(timeInterval: 0.12, target: self, selector: #selector(updatePosition(_:)),
+                           userInfo: nil, repeats: true)
+        update.tolerance = 0.025
+        RunLoop.main.add(update, forMode: .common)
+        Task { [weak self] in
+            var initial = true
+            while let self {
+                if initial || self.main.isVisible || self.tab.isVisible {
+                    let theme = await Task.detached(priority: .utility) { PaneTheme.read() }.value
+                    if self.theme != theme { self.theme = theme }
+                    if initial { self.reveal() }
+                    initial = false
+                }
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            }
+        }
+    }
+
+    private func configure(_ window: NSWindow) {
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.isMovable = false
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        window.hasShadow = false
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
     }
 
     // Only consider registered codex:// handlers matching the OpenAI desktop
@@ -130,7 +137,8 @@ final class PaneWindow: NSObject, ObservableObject {
         }
     }
 
-    // Query geometry only. Never fetch window titles, pixels or accessibility data.
+    // Use the original host bounds for AX matching, even when part of the
+    // host is off-screen or the Dock is showing on a different display.
     private func visibleFrame(of app: NSRunningApplication) -> NSRect? {
         guard !app.isTerminated, !app.isHidden, let primary = NSScreen.screens.first,
               let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
@@ -145,60 +153,33 @@ final class PaneWindow: NSObject, ObservableObject {
             // the lower left. Coordinates are already in points on Retina Macs.
             let frame = NSRect(x: rect.minX, y: primary.frame.maxY - rect.maxY,
                                width: rect.width, height: rect.height)
-            let anchor = NSPoint(x: frame.minX + 8, y: frame.midY)
-            let screens = NSScreen.screens
-            let screen = screens.first { $0.frame.contains(anchor) } ?? screens.max {
-                let a = $0.frame.intersection(frame), b = $1.frame.intersection(frame)
-                return a.width * a.height < b.width * b.height
-            }
-            guard let visible = screen?.visibleFrame.intersection(frame),
-                  visible.width >= 38, visible.height >= 58 else { continue }
-            return visible
+            guard NSScreen.screens.contains(where: { $0.frame.intersects(frame) }) else { continue }
+            return frame
         }
         return nil
     }
 
-    private func connect() -> Bool {
+    // A missing or minimized client never turns the pane into a separate
+    // window. Keep the menu item alive and reconnect when the client returns.
+    private func findClient() -> NSRunningApplication? {
         let urls = Set(clients().map { $0.resolvingSymlinksInPath() })
         let candidates = workspace.runningApplications.filter { app in
             guard let url = app.bundleURL, app.activationPolicy == .regular else { return false }
             return urls.contains(url.resolvingSymlinksInPath())
         }
-        for app in candidates.sorted(by: { $0.isActive && !$1.isActive }) {
-            guard let frame = visibleFrame(of: app) else { continue }
-            rememberFrame()
-            if main.isMiniaturized { main.deminiaturize(nil) }
-            main.orderOut(nil)
-            host = app
-            attached = true
-            compact = false
-            main.styleMask = .borderless
-            main.level = .floating
-            main.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            main.isMovable = false
-            main.isOpaque = false
-            main.backgroundColor = .clear
-            main.hasShadow = true
-            let update = Timer(timeInterval: 0.12, target: self, selector: #selector(tick(_:)),
-                               userInfo: nil, repeats: true)
-            update.tolerance = 0.025
-            RunLoop.main.add(update, forMode: .common)
-            timer = update
-            present(frame, focus: true)
-            return true
-        }
-        return false
+        return candidates.first(where: \.isActive) ?? candidates.first
     }
 
-    @objc private func tick(_ timer: Timer) {
-        guard attached, let host else { return }
-        if host.isTerminated {
-            disconnect()
-            if NSApp.isActive { showStandalone() }
-            return
+    @objc private func updatePosition(_ timer: Timer) { tick() }
+
+    private func tick() {
+        if host?.isTerminated != false, Date() >= nextLookup {
+            nextLookup = Date().addingTimeInterval(2)
+            host = findClient()
         }
         let front = workspace.frontmostApplication?.processIdentifier
-        guard !NSApp.isHidden, front == host.processIdentifier || front == ProcessInfo.processInfo.processIdentifier,
+        guard let host, !NSApp.isHidden,
+              front == host.processIdentifier || front == ProcessInfo.processInfo.processIdentifier,
               let frame = visibleFrame(of: host) else {
             if main.isVisible { main.orderOut(nil) }
             if tab.isVisible { tab.orderOut(nil) }
@@ -208,26 +189,69 @@ final class PaneWindow: NSObject, ObservableObject {
     }
 
     @objc private func activeAppChanged(_ notification: Notification) {
-        if let timer { tick(timer) }
+        nextLookup = .distantPast
+        tick()
+    }
+
+    private func sampleSidebar(in frame: NSRect) {
+        guard !sampling, Date() >= nextSample, let pid = host?.processIdentifier,
+              let primary = NSScreen.screens.first else { return }
+        let target = CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY,
+                            width: frame.width, height: frame.height)
+        sampling = true
+        Task {
+            let result = await reader.read(pid: pid, window: target)
+            sampling = false
+            guard pid == host?.processIdentifier else { return }
+            let cooldown: TimeInterval
+            switch result {
+            case .needsAccess: cooldown = 2
+            case .hidden, .unavailable: cooldown = 0.5
+            case .measured: cooldown = 0
+            }
+            nextSample = Date().addingTimeInterval(cooldown)
+            if sidebar != result {
+                sidebar = result
+                // Apply the new geometry immediately, without taking focus.
+                nextSample = max(nextSample, Date().addingTimeInterval(0.05))
+                tick()
+            }
+        }
+    }
+
+    func requestSidebarAccess() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
     private func present(_ frame: NSRect, focus: Bool) {
-        canExpand = frame.width >= 536 && frame.height >= 352
-        if !canExpand && !compact { compact = true }
+        sampleSidebar(in: frame)
+        let layout: PaneLayout
+        switch sidebar {
+        case .measured(let measured):
+            layout = measured
+        case .hidden:
+            if main.isVisible { main.orderOut(nil) }
+            if tab.isVisible { tab.orderOut(nil) }
+            return
+        case .needsAccess, .unavailable:
+            layout = PaneLayout.automatic(hostWidth: frame.width, sidebarWidth: theme.sidebarWidth,
+                                          scale: theme.scale, titleBar: titleBar)
+        }
+        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: frame.minX + 1, y: frame.midY)) }
+        let fitted = layout.fitted(to: frame, backingScale: screen?.backingScaleFactor ?? 1)
+        let collapse = collapsedByUser || fitted == nil
+        if compact != collapse { compact = collapse }
         let target: NSWindow
         let rect: NSRect
-        if compact {
+        if !compact, let fitted {
+            if tab.isVisible { tab.orderOut(nil) }
+            target = main
+            rect = fitted
+        } else {
             if main.isVisible { main.orderOut(nil) }
             target = tab
             rect = NSRect(x: frame.minX, y: frame.midY - 29, width: 38, height: 58)
-        } else {
-            if tab.isVisible { tab.orderOut(nil) }
-            target = main
-            let w = min(CGFloat(width), frame.width - 186)
-            let bottom = min(CGFloat(bottomGap), frame.height - 240 - 42)
-            let top = min(CGFloat(topGap), frame.height - 240 - bottom)
-            rect = NSRect(x: frame.minX + 6, y: frame.minY + bottom,
-                          width: w, height: frame.height - top - bottom)
         }
         if target.frame != rect { target.setFrame(rect, display: true, animate: false) }
         if focus {
@@ -238,93 +262,24 @@ final class PaneWindow: NSObject, ObservableObject {
         }
     }
 
-    func setAttached(_ value: Bool) {
-        if !value {
-            defaults.set(false, forKey: "window.attach")
-            disconnect()
-            showStandalone()
-        } else if attached {
-            reveal()
-        } else if connect() {
-            defaults.set(true, forKey: "window.attach")
-        } else {
-            showStandalone()
-            alert("暂时无法贴靠", "请在当前桌面打开并还原 Codex 或 ChatGPT 主窗口，再选择「贴靠到 Codex」。当前可继续使用独立窗口。")
-        }
-    }
-
-    private func disconnect() {
-        guard attached else { return }
-        timer?.invalidate()
-        timer = nil
-        host = nil
-        main.orderOut(nil)
-        tab.orderOut(nil)
-        compact = false
-        attached = false
-        main.level = .normal
-        main.collectionBehavior = []
-        main.styleMask = regularStyle
-        main.title = "Codex Panes"
-        main.isMovable = true
-        main.isOpaque = true
-        main.backgroundColor = .windowBackgroundColor
-        restoreFrame()
-    }
-
-    func rememberFrame() {
-        if !attached && !main.isMiniaturized {
-            defaults.set(NSStringFromRect(main.frame), forKey: "window.freeFrame")
-        }
-    }
-
-    private func restoreFrame() {
-        if let saved = defaults.string(forKey: "window.freeFrame") {
-            let frame = NSRectFromString(saved)
-            if frame.width >= 344 && frame.height >= 240,
-               let screen = NSScreen.screens.first(where: { $0.visibleFrame.contains(NSPoint(x: frame.midX, y: frame.midY)) }) {
-                main.setFrame(main.constrainFrameRect(frame, to: screen), display: false)
-                return
-            }
-        }
-        main.center()
-    }
-
-    private func showStandalone() {
-        if main.isMiniaturized { main.deminiaturize(nil) }
-        NSApp.activate(ignoringOtherApps: true)
-        main.makeKeyAndOrderFront(nil)
-    }
-
     @objc func reveal() {
-        if attached, let host, let frame = visibleFrame(of: host) {
-            compact = false
+        collapsedByUser = false
+        if host?.isTerminated != false { host = findClient() }
+        if let host, let frame = visibleFrame(of: host) {
             present(frame, focus: true)
         } else {
-            disconnect()
-            showStandalone()
+            tick()
+            if let host { host.activate(options: [.activateAllWindows]) }
         }
     }
 
     @objc func toggleCompact() {
-        guard attached else {
-            if main.isMiniaturized || !main.isVisible { showStandalone() }
-            else { main.miniaturize(nil) }
-            return
-        }
-        // Explicit collapse leaves the native account menu accessible. No cursor
-        // or key monitoring, and following a chat link never collapses the pane.
-        guard let host, let frame = visibleFrame(of: host), !compact || canExpand else {
-            setAttached(false)
-            return
-        }
-        compact.toggle()
-        present(frame, focus: !compact)
+        guard let host, let frame = visibleFrame(of: host) else { return }
+        collapsedByUser = !compact
+        present(frame, focus: !collapsedByUser)
     }
 
     @objc func quit() { NSApp.terminate(nil) }
-    @objc private func attach() { setAttached(true) }
-    @objc private func detach() { setAttached(false) }
 
     private func installMenus() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -337,10 +292,7 @@ final class PaneWindow: NSObject, ObservableObject {
                 menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
             }
             add("显示分栏", #selector(reveal))
-            add("收起分栏或最小化", #selector(toggleCompact), "m")
-            menu.addItem(.separator())
-            add("贴靠到 Codex", #selector(attach))
-            add("切换为独立窗口", #selector(detach))
+            add("展开或收起分栏", #selector(toggleCompact), "m")
             menu.addItem(.separator())
             add("退出 Codex Panes", #selector(quit), "q")
             return menu
