@@ -356,7 +356,6 @@ impl Controller {
                 ui.set_showing_projects(false);
                 ui.set_query("".into());
                 ui.set_searching(false);
-                self.state.projects(ui);
                 self.state.conversations(ui);
                 ui.invoke_reset_scroll();
             }

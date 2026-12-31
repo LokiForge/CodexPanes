@@ -32,6 +32,22 @@ impl Filter {
             Self::Project(id) => id == &project.id,
         }
     }
+
+    fn title<'a>(&self, projects: &'a [Project]) -> &'a str {
+        match self {
+            Self::All => None,
+            Self::Section(id) => projects
+                .iter()
+                .find(|p| &p.section_id == id)
+                .map(|p| p.section_name.as_str()),
+            Self::Project(id) => projects
+                .iter()
+                .find(|p| &p.id == id)
+                .map(|p| p.name.as_str()),
+        }
+        .filter(|s| !s.is_empty())
+        .unwrap_or("会话")
+    }
 }
 
 pub struct State {
@@ -174,6 +190,7 @@ impl State {
             ink: color(p.ink),
             accent: color(p.accent),
             on_accent: color(p.on_accent),
+            all_ink: color(blend(p.accent, p.ink, if p.dark { 0.60 } else { 0.51 })),
             sub: color(p.sub),
             muted: color(p.muted),
             field: color(p.field),
@@ -229,20 +246,15 @@ impl State {
             let header = group[0];
             let grouped = !id.is_empty();
             let folded = self.folded(header);
-            let selected = matches!(&self.filter,Filter::Section(k) if k==id)
-                || (folded
-                    && matches!(&self.filter, Filter::Project(_))
-                    && group.iter().any(|p| self.filter.accepts(p)));
             let accent = self.paint(id).1;
             let tint = |a| color(blend(self.palette.bg, accent, a));
             let base = Entry {
                 grouped,
-                selected,
                 folded,
                 accent: color(accent),
                 band: tint(if self.palette.dark { 0.15 } else { 0.105 }),
                 hover: tint(if self.palette.dark { 0.22 } else { 0.16 }),
-                rail: tint(if selected { 1.0 } else { 0.76 }),
+                rail: tint(0.76),
                 ..Default::default()
             };
             if grouped {
@@ -264,7 +276,6 @@ impl State {
                         key: p.id.as_str().into(),
                         label: p.name.as_str().into(),
                         count: count.into(),
-                        selected: matches!(&self.filter,Filter::Project(k) if k==&p.id),
                         ..base.clone()
                     });
                 }
@@ -274,6 +285,9 @@ impl State {
         ui.set_total(self.catalog.chats.len() as i32);
     }
     pub fn conversations(&self, ui: &Panel) {
+        // The title follows the catalog, even when the project is folded away.
+        ui.set_filter_title(self.filter.title(&self.catalog.projects).into());
+        ui.set_filtered(self.filter != Filter::All);
         let keyword = ui.get_query().trim().to_lowercase();
         let allowed: HashMap<_, _> = self
             .catalog

@@ -160,6 +160,32 @@ fn frame(window: &MinimalSoftwareWindow) -> Result<SharedPixelBuffer<Rgb8Pixel>,
     Ok(buffer)
 }
 
+// Compare rendered rows at rest, including the section bands, guide rails and
+// glyph shapes. Exclude the fixed header, scrollbar and animated chat column.
+fn project_pixels(window: &MinimalSoftwareWindow, ui: &Panel) -> Result<Vec<u8>, Box<dyn Error>> {
+    let width = window.size().width as usize;
+    let list_width = if ui.get_narrow() {
+        width
+    } else {
+        ui.get_left() as usize
+    };
+    require(
+        list_width > 10 && list_width <= width && (!ui.get_narrow() || ui.get_showing_projects()),
+        "project list must be visible for pixel comparison",
+    )?;
+    let buffer = frame(window)?;
+    let mut pixels = Vec::new();
+    for row in buffer
+        .as_bytes()
+        .chunks_exact(width * 3)
+        .skip(ui.get_chat_top() as usize)
+    {
+        pixels.extend_from_slice(&row[..(list_width - 10) * 3]);
+    }
+    require(!pixels.is_empty(), "empty project list snapshot")?;
+    Ok(pixels)
+}
+
 fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
     let size = window.size();
     let buffer = frame(window)?;
@@ -220,8 +246,11 @@ fn exercise(output: &Path) -> Check {
     ui.show()?;
     require(!ui.get_narrow() && ui.get_left() > 0.0, "expanded columns")?;
     require(
-        ui.get_total() == 24 && ui.get_sessions().row_count() == 24,
-        "chat count",
+        ui.get_total() == 24
+            && ui.get_sessions().row_count() == 24
+            && !ui.get_filtered()
+            && ui.get_filter_title() == "会话",
+        "initial chat title and count",
     )?;
     let folders = ui.get_folders();
     require(
@@ -351,29 +380,79 @@ fn exercise(output: &Path) -> Check {
             "switch sessions without moving or collapsing the pane",
         )?;
     }
-    click(&window, 76., 62.);
+    let unfiltered = project_pixels(&window, &ui)?;
+    click(&window, 76., 107.);
     require(
         ui.get_sessions().iter().filter(|r| r.running).count() == 1,
         "activity in filtered project",
     )?;
     require(
-        ui.get_sessions().row_count() == 3,
+        ui.get_filter_title() == first.project && ui.get_sessions().row_count() == 3,
         "actual project row click",
     )?;
+    click(&window, 76., 26.);
+    require(
+        ui.get_filter_title() == "会话" && ui.get_sessions().row_count() == 24,
+        "fixed All button restores all chats",
+    )?;
+    click(&window, 78., 178.);
+    require(
+        ui.get_filtered()
+            && ui.get_filter_title() == studio.label
+            && ui.get_sessions().row_count() == 8,
+        "section title and visible chat count",
+    )?;
+    require(
+        project_pixels(&window, &ui)? == unfiltered,
+        "section filter changed the project list appearance",
+    )?;
+    preview(&window, output, "selected.png")?;
     click(&window, 218., 26.);
     require(
-        ui.get_sessions().row_count() == 24,
-        "actual All button click",
+        ui.get_filter_title() == studio.label && ui.get_sessions().row_count() == 8,
+        "the chat column title must not reset the filter",
     )?;
-    click(&window, 78., 133.);
-    require(ui.get_sessions().row_count() == 8, "actual section click")?;
-    preview(&window, output, "selected.png")?;
-    click(&window, 19., 133.);
+    click(&window, 19., 178.);
     preview(&window, output, "folded.png")?;
-    require(ui.get_folders().row_count() == 10, "actual folding click")?;
-    click(&window, 19., 133.);
+    require(
+        ui.get_folders().row_count() == 10
+            && ui.get_filter_title() == studio.label
+            && ui.get_sessions().row_count() == 8,
+        "folding a section changed the current scope",
+    )?;
+    click(&window, 19., 178.);
     require(ui.get_folders().row_count() == 14, "actual unfolding click")?;
-    click(&window, 218., 26.);
+    click(&window, 78., 215.);
+    require(
+        ui.get_filtered()
+            && ui.get_filter_title() == project.label
+            && ui.get_sessions().row_count() == 2
+            && ui
+                .get_sessions()
+                .iter()
+                .all(|row| row.project == project.label),
+        "project title and scoped chat count",
+    )?;
+    require(
+        project_pixels(&window, &ui)? == unfiltered,
+        "project filter changed the row background, font or rail",
+    )?;
+    preview(&window, output, "project.png")?;
+    ui.invoke_search();
+    ui.set_query("邀请页".into());
+    action("search", "邀请页");
+    require(
+        ui.get_searching() && ui.get_sessions().row_count() == 1,
+        "search within the current project",
+    )?;
+    click(&window, 76., 26.);
+    require(
+        !ui.get_searching()
+            && ui.get_query().is_empty()
+            && ui.get_filter_title() == "会话"
+            && ui.get_sessions().row_count() == 24,
+        "All clears search and project scope together",
+    )?;
     click(&window, 383., 26.);
     require(ui.get_searching(), "actual search icon click")?;
     ui.invoke_back();
@@ -392,18 +471,28 @@ fn exercise(output: &Path) -> Check {
     ui.invoke_resize_pane(0.0);
     require(ui.get_left() == left, "splitter reset")?;
     action("group", &studio.key);
-    require(ui.get_sessions().row_count() == 8, "group filter")?;
+    require(
+        ui.get_filter_title() == studio.label && ui.get_sessions().row_count() == 8,
+        "group filter",
+    )?;
     action("project", &project.key);
-    require(ui.get_sessions().row_count() == 2, "project filter")?;
+    require(
+        ui.get_filter_title() == project.label && ui.get_sessions().row_count() == 2,
+        "project filter",
+    )?;
     action("fold", &studio.key);
     require(
-        ui.get_folders().row_count() == 10 && ui.get_sessions().row_count() == 2,
+        ui.get_folders().row_count() == 10
+            && ui.get_sessions().row_count() == 2
+            && ui.get_filter_title() == project.label,
         "independent project folding",
     )?;
     action("fold", &studio.key);
     action("all", "");
     require(
-        ui.get_folders().row_count() == 14 && ui.get_sessions().row_count() == 24,
+        ui.get_folders().row_count() == 14
+            && ui.get_sessions().row_count() == 24
+            && ui.get_filter_title() == "会话",
         "restore all",
     )?;
 
@@ -497,9 +586,67 @@ fn exercise(output: &Path) -> Check {
         "show projects in narrow layout",
     )?;
     preview(&window, output, "narrow-projects.png")?;
+    let narrow_rows = project_pixels(&window, &ui)?;
+    for (y, label, count) in [(178., &studio.label, 8), (215., &project.label, 2)] {
+        click(&window, 78., y);
+        require(
+            !ui.get_showing_projects()
+                && ui.get_filter_title() == *label
+                && ui.get_sessions().row_count() == count,
+            "narrow chooser did not return to the selected scope",
+        )?;
+        click(&window, 19., 26.);
+        require(
+            project_pixels(&window, &ui)? == narrow_rows,
+            "narrow chooser styles changed after filtering",
+        )?;
+    }
+    click(&window, 70., 26.);
+    require(
+        !ui.get_showing_projects()
+            && ui.get_filter_title() == "会话"
+            && ui.get_sessions().row_count() == 24,
+        "narrow All button restores the conversation list",
+    )?;
+    click(&window, 19., 26.);
     ui.invoke_back();
     require(!ui.get_showing_projects(), "return to sessions")?;
 
+    // The filter label is resolved from live project metadata. It can change
+    // independently of selection, and disappears if that project is removed.
+    let original = app.borrow().state.catalog.clone();
+    let long_name = "非常长的中文项目名称 / Project 2027";
+    action("project", &project.key);
+    {
+        let mut changed = original.clone();
+        changed
+            .projects
+            .iter_mut()
+            .find(|p| p.id == project.key.as_str())
+            .unwrap()
+            .name = long_name.into();
+        let mut controller = app.borrow_mut();
+        controller.state.apply_catalog(changed);
+        controller.state.draw(&ui);
+    }
+    resize(210, 480);
+    require(ui.get_filter_title() == long_name, "renamed project label")?;
+    preview(&window, output, "narrow-long.png")?;
+    click(&window, 128., 26.);
+    require(ui.get_searching(), "long label blocks search")?;
+    ui.invoke_back();
+    {
+        let mut controller = app.borrow_mut();
+        controller.state.apply_catalog(Catalog::default());
+        controller.state.draw(&ui);
+        require(
+            !ui.get_filtered() && ui.get_filter_title() == "会话",
+            "removed project filter",
+        )?;
+        controller.state.apply_catalog(original);
+        controller.state.draw(&ui);
+    }
+    resize(296, 620);
     ui.set_account(true);
     ui.set_has_last_workspace(true);
     app.borrow_mut().last_anchor = Some(first.key.to_string());
@@ -538,7 +685,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Follow setting, session opening and explicit workspace selection passed\n",
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
                 "Activity, motion, completion, scope isolation and sorting passed\n",
-                "Expanded 480x716, narrow 296x620, compact 38x58, fourteen PNG previews\n"
+                "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, sixteen PNG previews\n"
             ))?;
             Ok(())
         }

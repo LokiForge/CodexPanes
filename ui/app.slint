@@ -29,6 +29,8 @@ export component Panel inherits Window {
     in property <bool> pause-indicators;
     in property <bool> narrow;
     in property <int> total;
+    in property <string> filter-title;
+    in property <bool> filtered;
     in property <float> left;
     in-out property <bool> settings;
     in-out property <bool> showing-projects;
@@ -45,11 +47,17 @@ export component Panel inherits Window {
         ? -1 : right.x / 1px;
     out property <float> chat-top: root.head / 1px;
     private property <bool> tight: right.width < (root.narrow?260px:215px)*root.s;
+    private property <length> tool-space: root.tight ? 96px : 112px;
     callback action(string,string);
     callback resize-pane(float);
     callback hotkey(string);
     public function close-search() {
         root.searching=false; root.query=""; keys.focus();
+    }
+    function show-all() {
+        root.close-search();
+        root.showing-projects=false;
+        root.action("all","");
     }
     public function search() {
         if !account && !compact {
@@ -96,26 +104,23 @@ export component Panel inherits Window {
                         x:5px; y:(parent.height - self.height)/2; width:29px; height:32px;
                         triggered=>{root.showing-projects=!root.showing-projects;}
                     }
-                    all := Rectangle {
-                        visible:!root.searching || !root.tight;
-                        x:root.narrow && !root.searching ? 36px : 8px;
-                        y:(parent.height - self.height)/2;
-                        height:34px; width:all-text.width + (count.visible?count.width + 7px:0px) + (root.tight?7px:16px);
-                        border-radius:7px; background:all-click.pressed ? root.p.selected:transparent;
-                        all-text := Text {
-                            x:root.tight?3px:8px; width:self.preferred-width;
-                            text:"全部"; color:root.p.ink; font-weight:600;
-                            font-size:root.tight?min(14px,14px*root.s):14px*root.s; vertical-alignment:center;
+                    if !root.searching && !root.project-mode: Rectangle {
+                        x:root.narrow ? 39px : (root.tight ? 12px : 16px);
+                        width:max(0px,parent.width - self.x - root.tool-space - 5px);
+                        height:parent.height; clip:true;
+                        heading := Text {
+                            x:0px; width:min(self.preferred-width, parent.width);
+                            height:parent.height; vertical-alignment:center;
+                            text:root.filter-title; color:root.p.ink; font-weight:600;
+                            font-size:root.tight ? min(14px,14px*root.s) : 14px*root.s;
+                            overflow:elide;
+                            accessible-label:root.filter-title;
                         }
-                        count := Text {
-                            visible:right.width >= (root.narrow?268px:228px)*root.s + 7px*("\{root.total}").character-count;
-                            x:all-text.x + all-text.width + 7px;
-                            width:self.preferred-width; font-size:12px*root.s; vertical-alignment:center; color:root.p.muted;
-                            text:"\{root.total}";
-                        }
-                        all-click := TouchArea {
-                            mouse-cursor:pointer; accessible-role:button;accessible-label:"全部会话";
-                            clicked=>{root.close-search();root.showing-projects=false;root.action("all","");}
+                        Text {
+                            x:heading.width + 7px; width:self.preferred-width;
+                            visible:(root.filtered || root.narrow) && self.x + self.width <= parent.width;
+                            height:parent.height; vertical-alignment:center;
+                            text:"\{root.sessions.length}"; font-size:12px*root.s; color:root.p.muted;
                         }
                     }
                     if !root.searching: HorizontalLayout {
@@ -127,7 +132,7 @@ export component Panel inherits Window {
                         Action { p:root.p;kind:"minus";label:"收起";triggered=>{root.action("collapse","");} }
                     }
                     Rectangle {
-                        visible:root.searching; x:all.visible?all.x + all.width + 5px:6px;
+                        visible:root.searching; x:7px;
                         width:max(0px,parent.width - self.x - 7px); height:32px; y:(parent.height - self.height)/2;
                         background:root.p.field;border-radius:8px;
                         border-width:1px;border-color:edit.has-focus?root.p.accent:root.p.line;
@@ -172,7 +177,8 @@ export component Panel inherits Window {
                 width:root.narrow ? parent.width : root.left*1px;
                 y:root.narrow?root.head:0px; height:max(0px,parent.height - self.y);
                 projects := ListView {
-                    x:0; y:7px; width:parent.width; height:max(0px,parent.height - 9px);
+                    x:0; y:root.narrow ? 0px : root.head;
+                    width:parent.width; height:max(0px,parent.height - self.y - 2px);
                     vertical-scrollbar-policy:always-off; horizontal-scrollbar-policy:always-off;
                     mouse-drag-pan-enabled:false;
                     for entry in root.folders : ProjectRow {
@@ -188,6 +194,33 @@ export component Panel inherits Window {
                     p:root.p;x:parent.width - self.width;y:projects.y;height:projects.height;
                     extent:projects.content-height;offset<=>projects.content-y;
                 }
+            }
+            // One fixed reset button. In single-column mode it lives next to
+            // the back arrow in the project picker, above the scroll area.
+            if !root.narrow || root.project-mode: Rectangle {
+                x:root.narrow ? 38px : 7px;
+                width:root.narrow ? min(134px*root.s, right.width - self.x - root.tool-space - 5px)
+                                  : left-pane.width - 14px;
+                height:min(root.head - 10px,36px*root.s);
+                y:(root.head - self.height)/2;
+                border-radius:8px;
+                background:root.p.accent.with-alpha(all-click.pressed ? 0.36 : all-click.has-hover ? 0.27 : 0.18);
+                border-width:1px; border-color:root.p.accent.with-alpha(0.32);
+                accessible-role:button; accessible-label:"全部会话";
+                accessible-action-default=>{root.show-all();}
+                all-label := Text {
+                    x:all-count.visible ? 12px : (parent.width - self.width)/2;
+                    width:self.preferred-width; height:parent.height; vertical-alignment:center;
+                    text:"全部"; font-size:min(17px,14px*root.s); font-weight:600;
+                    color:root.p.all-ink;
+                }
+                all-count := Text {
+                    width:self.preferred-width; height:parent.height; vertical-alignment:center;
+                    x:parent.width - self.width - 10px;
+                    visible:parent.width >= all-label.preferred-width + self.preferred-width + 30px;
+                    text:"\{root.total}"; font-size:min(15px,12px*root.s); color:root.p.all-ink;
+                }
+                all-click := TouchArea { mouse-cursor:pointer; clicked=>{root.show-all();} }
             }
             if !root.narrow: Rectangle {
                 width:1px; x:root.left*1px; background:root.p.line;

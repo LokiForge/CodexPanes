@@ -8,12 +8,12 @@ export component ProjectRow inherits Rectangle {
     callback choose-color(string,length);
     private property <float> s: p.scale;
     private property <length> indent: item.grouped ? (tight ? 18px : 24px) * s : 0px;
-    private property <color> title-color: item.selected ? (p.dark ? #121417 : #fff) : item.accent;
+    private property <color> title-color: item.accent;
     height: item.section ? (item.folded ? 43px : 38px) * s : max(35px * s, min(53px * s, title.preferred-height + 12px * s));
     if root.item.section : section := Rectangle {
         x: 7px; width: parent.width - 14px; height: 36px * root.s;
         border-radius: 8px;
-        background: root.item.selected ? root.item.accent : (select-area.has-hover || collapse.has-hover) ? root.item.hover : root.item.band;
+        background: (select-area.has-hover || collapse.has-hover) ? root.item.hover : root.item.band;
         Icon {
             x:(collapse.width - self.width)/2; y:(parent.height - self.height)/2;
             width: 14px * root.s; height:self.width;
@@ -47,12 +47,12 @@ export component ProjectRow inherits Rectangle {
         body := Rectangle {
             x: 7px + root.indent; width:max(0px,parent.width - self.x - 7px);
             y:1px; height:parent.height - 2px; border-radius:8px;
-            background:root.item.selected?root.item.band:hot?root.p.hover:transparent;
+            background:hot?root.p.hover:transparent;
             property <bool> hot: click-area.has-hover || edit-area.has-hover;
             if !root.item.grouped:Icon {x:6px; y:(parent.height - self.height)/2; width:16px; height:16px; kind:"bubble";ink:root.p.muted;}
             title := Text {
                 x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - (root.tight && !body.hot ? 6px : 27px));
-                font-size:(root.tight?13px:14px)*root.s; font-weight:root.item.selected?600:400;
+                font-size:(root.tight?13px:14px)*root.s; font-weight:400;
                 text:root.item.label; wrap:word-wrap; overflow:elide; vertical-alignment:center;
                 color:root.p.ink;
             }
