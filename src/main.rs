@@ -409,7 +409,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         RawWindowHandle::AppKit(w) => w.ns_view.as_ptr() as usize,
         _ => return Err("unsupported native window".into()),
     };
-    let native = Native::new(raw);
+    let mut native = Native::new(raw);
     // Keep the Slint adapter alive while the OS hides just our own surface.
     // No unmatched panel should remain visible when no client is running.
     native.hide();
