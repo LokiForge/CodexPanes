@@ -1,6 +1,7 @@
 //! Independent Slint tool window. Follow the client's immediate position in the
 //! desktop stack, without cross-process parenting, focus changes or input hooks.
 use super::{Host, Viewport};
+mod activation;
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -293,6 +294,13 @@ unsafe fn position(
     ) != 0
 }
 
+// A new foreground window can invalidate the previous insertion point between
+// GetWindow and SetWindowPos. Re-read the stack once without hiding our pane.
+unsafe fn arrange(panel: HWND, client: HWND, first: Order, rect: RECT, flags: u32) -> bool {
+    position(panel, client, first, rect, flags)
+        || (IsWindow(client) != 0 && position(panel, client, stack(panel, client), rect, flags))
+}
+
 pub struct Native {
     panel: HWND,
     client: Option<Client>,
@@ -373,6 +381,12 @@ impl Native {
 
     pub fn dialog_visible(&self) -> bool {
         self.reader.dialog_visible()
+    }
+
+    pub fn chat_area(&self, left: f32, top: f32, dpi: f64) {
+        if let Some(client) = &self.client {
+            activation::follow(self.panel, client, left, top, dpi);
+        }
     }
 
     fn select_client(&mut self, front: HWND) -> Option<()> {
@@ -510,15 +524,16 @@ impl Native {
                 right: x + w as i32,
                 bottom: y + h as i32,
             };
-            if !position(self.panel, client.hwnd, placement, target, flags) {
-                // A predecessor could have closed during the call. Never use
-                // HWND_TOP as a blind fallback over a different foreground app.
+            if !arrange(self.panel, client.hwnd, placement, target, flags)
+                && (!fits || client.bounds().is_none())
+            {
                 self.hide();
             }
         }
     }
 
     pub fn hide(&mut self) {
+        activation::detach(self.panel);
         unsafe {
             if self.panel.is_null() || pid(self.panel) != GetCurrentProcessId() {
                 return;
@@ -541,7 +556,7 @@ impl Native {
             return false;
         }
         unsafe {
-            ShellExecuteW(
+            let opened = ShellExecuteW(
                 null_mut(),
                 wide("open").as_ptr(),
                 wide(url).as_ptr(),
@@ -549,7 +564,11 @@ impl Native {
                 null(),
                 SW_SHOWNORMAL,
             ) as isize
-                > 32
+                > 32;
+            if opened {
+                activation::restore_if_front(self.panel);
+            }
+            opened
         }
     }
 
@@ -594,6 +613,7 @@ impl Native {
 
 impl Drop for Native {
     fn drop(&mut self) {
+        activation::detach(self.panel);
         if !self.wake.is_null() {
             unsafe {
                 CloseHandle(self.wake);
@@ -812,7 +832,8 @@ mod geometry {
                 && self.w == other.w
                 && self.h == other.h
                 && self.dpi == other.dpi
-                && self.hint == other.hint
+                // A busy settings database can omit the hint for a poll.
+                && (self.hint.is_none() || other.hint.is_none() || self.hint == other.hint)
         }
 
         // Clip before comparing fractions. Coordinates can be negative on a
@@ -1008,7 +1029,7 @@ mod geometry {
             self.preview = preview;
         }
 
-        fn record(&mut self, source: Request, reading: Reading) {
+        fn record(&mut self, mut source: Request, reading: Reading) {
             match reading {
                 Reading::Measured(..) => {
                     self.saw_sidebar = true;
@@ -1016,15 +1037,30 @@ mod geometry {
                 }
                 Reading::Hidden if self.saw_sidebar => {
                     self.consecutive_hidden = self.consecutive_hidden.saturating_add(1);
+                    if self.consecutive_hidden < 2 {
+                        return;
+                    }
                 }
-                _ => self.consecutive_hidden = 0,
+                _ => {
+                    // Chromium can rebuild the navigation tree on a chat change.
+                    // Keep the last confirmed layout and its original timestamp.
+                    if self.consecutive_hidden < 2 {
+                        self.consecutive_hidden = 0;
+                    }
+                    return;
+                }
+            }
+            if source.hint.is_none() {
+                source.hint = self.last.and_then(|(old, _)| old.hint);
             }
             self.last = Some((source, reading));
         }
 
         fn cached(&self, request: Request) -> Option<Viewport> {
             let (old, reading) = self.last?;
-            if !old.same_size(request) || old.when.elapsed() >= Duration::from_millis(1200) {
+            if !old.same_size(request)
+                || request.when.saturating_duration_since(old.when) >= Duration::from_millis(1200)
+            {
                 return None;
             }
             match reading {
@@ -1045,6 +1081,15 @@ mod geometry {
                 }),
                 _ => None,
             }
+        }
+
+        fn retry_layout(&self, request: Request, result: Inspection) -> bool {
+            let missed = match result {
+                Inspection::Unknown | Inspection::Clear(Some(Reading::Unavailable)) => true,
+                Inspection::Clear(Some(Reading::Hidden)) => self.consecutive_hidden == 1,
+                _ => false,
+            };
+            missed && !self.preview.visible_at(request.when) && self.cached(request).is_some()
         }
 
         pub(super) fn sample(&mut self, request: Request) -> Option<Viewport> {
@@ -1097,6 +1142,13 @@ mod geometry {
                         800
                     };
                     self.next = Some(source.when + Duration::from_millis(delay));
+                    if self.retry_layout(request, result) {
+                        // Schedule the layout scan and its worker wake-up together,
+                        // even if the click briefly moved focus to the panel.
+                        let retry = now + Duration::from_millis(120);
+                        self.next_layout = Some(retry);
+                        self.next = Some(retry);
+                    }
                 } else {
                     self.next = Some(now + Duration::from_millis(100));
                 }
@@ -1513,6 +1565,78 @@ mod geometry {
         }
 
         #[test]
+        fn navigation_gaps_keep_the_measured_layout_without_renewing_it() {
+            let first = dialog_request();
+            let at = |ms| Request {
+                when: first.when + Duration::from_millis(ms),
+                ..first
+            };
+            let mut reader = Reader::default();
+            reader.record(first, Reading::Measured(1, 188, 480, 696));
+            let original = reader.cached(first).unwrap();
+            let miss = Inspection::Clear(Some(Reading::Unavailable));
+            reader.record(at(350), Reading::Unavailable);
+            assert_eq!(reader.cached(at(350)), Some(original));
+            assert!(reader.retry_layout(at(350), miss));
+            assert!(reader.retry_layout(at(450), Inspection::Unknown));
+            reader.record(at(550), Reading::Hidden);
+            assert!(reader.retry_layout(at(550), Inspection::Clear(Some(Reading::Hidden))));
+            reader.record(at(700), Reading::Unavailable);
+            reader.record(at(900), Reading::Hidden);
+            assert_eq!(reader.cached(at(1199)), Some(original));
+            assert!(reader.cached(at(1200)).is_none());
+            assert!(!reader.retry_layout(at(1200), miss));
+            reader.record(at(1250), Reading::Measured(1, 190, 492, 688));
+            assert_eq!(reader.cached(at(1250)).unwrap().width, 492);
+        }
+
+        #[test]
+        fn missing_hint_does_not_invalidate_geometry_or_mask_a_real_change() {
+            let first = dialog_request();
+            let no_hint = Request {
+                hint: None,
+                ..first
+            };
+            let mut reader = Reader::default();
+            reader.record(first, Reading::Measured(1, 188, 480, 696));
+            let original = reader.cached(first).unwrap();
+            assert_eq!(reader.cached(no_hint), Some(original));
+            reader.record(no_hint, Reading::Measured(1, 188, 480, 696));
+            assert_eq!(reader.cached(first), Some(original));
+            assert!(reader
+                .cached(Request {
+                    hint: Some(420.),
+                    ..first
+                })
+                .is_none());
+            assert!(reader.cached(Request { w: 1601, ..no_hint }).is_none());
+            assert!(reader.cached(Request { dpi: 2., ..no_hint }).is_none());
+            assert!(reader
+                .cached(Request {
+                    handle: 8,
+                    ..no_hint
+                })
+                .is_none());
+        }
+
+        #[test]
+        fn confirmed_tab_survives_a_miss_but_a_preview_suppresses_fast_retries() {
+            let req = dialog_request();
+            let mut reader = Reader::default();
+            reader.record(req, Reading::Measured(1, 188, 480, 696));
+            reader.record(req, Reading::Hidden);
+            reader.record(req, Reading::Hidden);
+            let tab = reader.cached(req).unwrap();
+            assert_eq!((tab.width, tab.height), (57, 87));
+            assert!(!reader.retry_layout(req, Inspection::Clear(Some(Reading::Hidden))));
+            reader.record(req, Reading::Unavailable);
+            assert_eq!(reader.cached(req), Some(tab));
+            reader.preview.update(req, Inspection::Dialog);
+            assert!(!reader.retry_layout(req, Inspection::Unknown));
+            assert!(reader.preview.visible_at(req.when));
+        }
+
+        #[test]
         fn a_main_landmark_does_not_lose_the_panel_or_the_recovery_tab() {
             let request = Request {
                 handle: 1,
@@ -1542,9 +1666,10 @@ mod geometry {
                 .unwrap();
             assert_eq!((moved.x, moved.y, moved.width), (-985, 151, 405));
             reader.record(request, Reading::Hidden);
-            assert!(
-                reader.cached(request).is_none(),
-                "a transient reading is not a collapse"
+            assert_eq!(
+                reader.cached(request).unwrap().width,
+                405,
+                "a transient reading keeps the confirmed viewport"
             );
             reader.record(request, Reading::Hidden);
             let tab = reader.cached(request).unwrap();
@@ -1678,6 +1803,25 @@ mod tests {
         }
     }
     const FLAGS: u32 = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
+
+    #[test]
+    fn stale_predecessor_during_activation_is_retried_without_hiding() {
+        unsafe {
+            let cover = Fixture::new();
+            let host = Fixture::new();
+            let pane = Fixture::new();
+            cover.behind(HWND_TOP);
+            host.behind(cover.0);
+            pane.behind(host.0);
+            let stale = Fixture::new();
+            let order = Order::After(stale.0);
+            drop(stale);
+            assert!(arrange(pane.0, host.0, order, zeroed(), FLAGS));
+            assert_eq!(GetWindow(host.0, GW_HWNDPREV), pane.0);
+            assert_eq!(GetWindow(pane.0, GW_HWNDPREV), cover.0);
+            assert!(!is_pinned(pane.0));
+        }
+    }
 
     #[test]
     fn synthetic_windows_restore_host_order_without_covering_a_third_window() {

@@ -273,6 +273,20 @@ fn exercise(output: &Path) -> Check {
     }
 
     // Exercise real Slint hit targets, not only the model callbacks.
+    let layout = (ui.get_chat_left(), ui.get_chat_top());
+    require(
+        layout.0 == ui.get_left() + 1. && layout.1 == 52.,
+        "conversation hit area",
+    )?;
+    for (y, expected) in [(246., &third.key), (104., &first.key)] {
+        click(&window, 240., y);
+        require(
+            ui.get_active_id() == *expected
+                && !app.borrow().user_fold
+                && (ui.get_chat_left(), ui.get_chat_top()) == layout,
+            "switch sessions without moving or collapsing the pane",
+        )?;
+    }
     click(&window, 76., 62.);
     require(
         ui.get_sessions().row_count() == 3,
@@ -296,7 +310,10 @@ fn exercise(output: &Path) -> Check {
     require(ui.get_searching(), "actual search icon click")?;
     ui.invoke_back();
     click(&window, 418., 26.);
-    require(ui.get_settings(), "actual preferences click")?;
+    require(
+        ui.get_settings() && ui.get_chat_left() < 0.,
+        "actual preferences click",
+    )?;
     ui.invoke_back();
     click(&window, 458., 26.);
     require(app.borrow().user_fold, "actual minimize click")?;
@@ -395,7 +412,10 @@ fn exercise(output: &Path) -> Check {
     )?;
     preview(&window, output, "narrow.png")?;
     click(&window, 19.0, 26.0);
-    require(ui.get_showing_projects(), "show projects in narrow layout")?;
+    require(
+        ui.get_showing_projects() && ui.get_chat_left() < 0.,
+        "show projects in narrow layout",
+    )?;
     preview(&window, output, "narrow-projects.png")?;
     ui.invoke_back();
     require(!ui.get_showing_projects(), "return to sessions")?;
@@ -417,6 +437,7 @@ fn exercise(output: &Path) -> Check {
     action("collapse", "");
     require(app.borrow().user_fold, "collapse callback")?;
     ui.set_compact(true);
+    require(ui.get_chat_left() < 0., "edge tab stays focusable")?;
     window.set_size(PhysicalSize::new(38, 58));
     preview(&window, output, "compact.png")?;
     click(&window, 19.0, 29.0);

@@ -262,6 +262,8 @@ impl Controller {
             }
             ui.set_compact(compact);
         }
+        #[cfg(windows)]
+        native.chat_area(ui.get_chat_left(), ui.get_chat_top(), host.dpi);
         native.place(target.x, target.y, target.width, target.height);
         self.visible = true;
         if compact {

@@ -37,6 +37,12 @@ export component Panel inherits Window {
     private property <float> s: max(0.78,root.p.scale);
     private property <length> head: max(42px,52px*root.s);
     private property <bool> project-mode: root.narrow && root.showing-projects;
+    // Only a click in the conversation list may be delivered without
+    // activating the Windows tool window. Keep the header and menus focusable.
+    out property <float> chat-left: root.compact || root.account || root.settings || root.project-mode
+        || root.picker-name != "" || root.notice != "" || root.sessions.length == 0
+        ? -1 : right.x / 1px;
+    out property <float> chat-top: root.head / 1px;
     private property <bool> tight: right.width < (root.narrow?260px:215px)*root.s;
     callback action(string,string);
     callback resize-pane(float);
