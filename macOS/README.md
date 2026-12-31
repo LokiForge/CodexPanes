@@ -1,4 +1,4 @@
-# Codex Panes 2.0.0 · Apple 芯片 Mac
+# Codex Panes 2.0.1 · Apple 芯片 Mac
 
 需要 Apple 芯片的 Mac、macOS 13 或更新版本，以及支持 `codex://` 链接的 Codex 或 ChatGPT 桌面端。Codex Panes 是独立的第三方应用。项目和会话分栏使用与 Windows 版共享的 Rust 逻辑和 Slint 界面。macOS 桥接层负责窗口定位、辅助功能、菜单栏和打开会话链接。
 

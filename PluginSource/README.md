@@ -1,4 +1,4 @@
-# Codex Panes 2.0.0
+# Codex Panes 2.0.1
 
 分栏默认作为浮层贴在 Codex 窗口左侧。点选会话后，Windows 把会话链接交给原生 Codex 客户端。聊天、文件编辑、工具和权限确认仍在官方窗口内完成。
 

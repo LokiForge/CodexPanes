@@ -113,11 +113,46 @@ fn avatar_down(host: HWND, r: RECT, dpi: f64) -> bool {
     }
 }
 
+fn client_window(hwnd: HWND, process: u32) -> bool {
+    unsafe {
+        let required = WS_THICKFRAME | WS_MAXIMIZEBOX;
+        IsWindowVisible(hwnd) != 0
+            && IsIconic(hwnd) == 0
+            && GetWindowLongW(hwnd, GWL_STYLE) as u32 & required == required
+            && GetWindow(hwnd, GW_OWNER).is_null()
+            && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0
+            && process != GetCurrentProcessId()
+            && is_desktop(process)
+            && frame(hwnd).is_some()
+    }
+}
+
+// On launch or when activated from the tray, our window can be foreground
+// before we have seen the client. Find the first matching visible window in
+// Z order. Never change any other process's activation or window state.
+fn find_client() -> Option<(HWND, u32)> {
+    unsafe {
+        let mut current = GetTopWindow(null_mut());
+        for _ in 0..1024 {
+            if current.is_null() {
+                break;
+            }
+            let process = pid(current);
+            if client_window(current, process) {
+                return Some((current, process));
+            }
+            current = GetWindow(current, GW_HWNDNEXT);
+        }
+        None
+    }
+}
+
 pub struct Native {
     panel: HWND,
     host: HWND,
     host_pid: u32,
     checked: Option<(usize, u32, Instant)>,
+    lookup: Option<Instant>,
     avatar_held: bool,
     wake: HANDLE,
     duplicate: bool,
@@ -164,6 +199,7 @@ impl Native {
                 host: null_mut(),
                 host_pid: 0,
                 checked: None,
+                lookup: None,
                 avatar_held: false,
                 wake,
                 duplicate,
@@ -183,9 +219,21 @@ impl Native {
                 return None;
             }
             let front_pid = pid(front);
-            if front_pid != GetCurrentProcessId()
-                && (front != self.host || front_pid != self.host_pid)
-            {
+            if front_pid == GetCurrentProcessId() {
+                if self.host.is_null()
+                    || pid(self.host) != self.host_pid
+                    || frame(self.host).is_none()
+                {
+                    if self
+                        .lookup
+                        .is_some_and(|start| start.elapsed() < Duration::from_secs(1))
+                    {
+                        return None;
+                    }
+                    self.lookup = Some(Instant::now());
+                    (self.host, self.host_pid) = find_client()?;
+                }
+            } else if front != self.host || front_pid != self.host_pid {
                 if self.checked.is_some_and(|(w, p, time)| {
                     w == front as usize
                         && p == front_pid
@@ -193,13 +241,7 @@ impl Native {
                 }) {
                     return None;
                 }
-                let style = GetWindowLongW(front, GWL_STYLE) as u32;
-                let required = WS_THICKFRAME | WS_MAXIMIZEBOX;
-                if style & required != required
-                    || !GetWindow(front, GW_OWNER).is_null()
-                    || GetWindowLongW(front, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
-                    || !is_desktop(front_pid)
-                {
+                if !client_window(front, front_pid) {
                     self.checked = Some((front as usize, front_pid, Instant::now()));
                     return None;
                 }
