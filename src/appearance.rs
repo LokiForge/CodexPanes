@@ -43,6 +43,31 @@ struct Chrome {
     surface: Option<u32>,
     ink: Option<u32>,
     accent: Option<u32>,
+    opaque: bool,
+    contrast: Option<u8>,
+    other_preset: bool,
+}
+
+impl Chrome {
+    // The docked rail on the default desktop theme has two translucent layers.
+    // Both fades are to transparent, so they change alpha, not the source RGB.
+    // Use the neutral dark/light window fill without inspecting the wallpaper.
+    fn docked_background(&self, dark: bool, surface: u32, ink: u32) -> u32 {
+        if self.opaque || self.other_preset {
+            return surface;
+        }
+        let (frame, base) = if dark {
+            (blend(surface, ink, 0.07), 0x000000)
+        } else {
+            let contrast = f64::from(self.contrast.unwrap_or(45));
+            (
+                blend(surface, ink, 0.04 + (contrast - 45.) * 0.0012),
+                0xf9f9f9,
+            )
+        };
+        let window = blend(base, frame, 0.80);
+        blend(window, surface, 0.50)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -187,8 +212,8 @@ impl Theme {
                 }
                 continue;
             }
-            let Some(value) = quoted(value) else { continue };
             if key == "desktop.appearancetheme" {
+                let Some(value) = quoted(value) else { continue };
                 match value.to_ascii_lowercase().as_str() {
                     "light" => theme.dark_mode = Some(false),
                     "dark" => theme.dark_mode = Some(true),
@@ -205,6 +230,24 @@ impl Theme {
                 "desktop.appearancelightchrometheme" => &mut theme.light,
                 _ => continue,
             };
+            let scalar = value.split('#').next().unwrap_or_default().trim();
+            if attr == "opaquewindows" {
+                if let Ok(opaque) = scalar.parse::<bool>() {
+                    chrome.opaque = opaque;
+                }
+                continue;
+            }
+            if attr == "contrast" {
+                if let Ok(contrast) = scalar.parse::<u8>() {
+                    chrome.contrast = Some(contrast.min(100));
+                }
+                continue;
+            }
+            let Some(value) = quoted(value) else { continue };
+            if attr == "presetid" {
+                chrome.other_preset = !matches!(value, "codex" | "chatgpt" | "");
+                continue;
+            }
             let Some(hex) = value.strip_prefix('#') else {
                 continue;
             };
@@ -229,14 +272,15 @@ impl Theme {
     pub fn palette(&self, system_dark: bool) -> Palette {
         let dark = self.dark_mode.unwrap_or(system_dark);
         let chrome = if dark { &self.dark } else { &self.light };
-        // Appearance supplies final sRGB values. Only derive secondary shades;
-        // never darken a configured background or tint the primary text.
-        let bg = chrome
+        let surface = chrome
             .surface
             .unwrap_or(if dark { 0x181818 } else { 0xffffff });
-        let ink = chrome
-            .ink
-            .unwrap_or(if luma(bg) > 128. { 0x1a1c1f } else { 0xffffff });
+        let ink = chrome.ink.unwrap_or(if luma(surface) > 128. {
+            0x1a1c1f
+        } else {
+            0xffffff
+        });
+        let bg = chrome.docked_background(dark, surface, ink);
         let accent = chrome.accent.unwrap_or(0x339cff);
         let tint = |amount| blend(bg, ink, amount);
         Palette {
@@ -283,10 +327,10 @@ mod tests {
         let theme = Theme::default();
         assert_eq!(theme.scale(), 1.0);
         assert!(!theme.palette(false).dark);
-        assert_eq!(theme.palette(false).bg, 0xffffff);
+        assert_eq!(theme.palette(false).bg, 0xfbfbfb);
         let p = theme.palette(true);
         assert!(p.dark);
-        assert_eq!(p.bg, 0x181818);
+        assert_eq!(p.bg, 0x1c1c1c);
         assert_eq!(p.ink, 0xffffff);
         assert_eq!(p.accent, 0x339cff);
         assert_eq!(p.selected, blend(p.bg, p.ink, 0.08));
@@ -300,6 +344,7 @@ mod tests {
             sansFontSize = 17.5 # points
             appearanceTheme = "dark"
             [desktop . "appearanceDarkChromeTheme"]
+            opaqueWindows = true
             surface = '#203040'
             ink = "#F1eCAb" # hex
             [desktop.appearanceLightChromeTheme]
@@ -327,17 +372,44 @@ mod tests {
     }
 
     #[test]
+    fn opaque_and_translucent_sidebars_have_separate_backgrounds() {
+        let theme = |opaque: bool| {
+            let config = format!(
+                r##"
+                [desktop]
+                appearanceTheme = "dark"
+                [desktop.appearanceDarkChromeTheme]
+                surface = "#181818"
+                ink = "#FFFFFF"
+                opaqueWindows = {opaque} # desktop setting
+            "##
+            );
+            Theme::parse(config.as_bytes()).unwrap().palette(false)
+        };
+        assert_eq!(theme(false).bg, 0x1c1c1c);
+        assert_eq!(theme(true).bg, 0x181818);
+        assert_eq!(theme(true).ink, theme(false).ink);
+        let cfg = b"[desktop.appearanceDarkChromeTheme]\npresetId='other'\nsurface='#203040'";
+        assert_eq!(Theme::parse(&cfg[..]).unwrap().palette(true).bg, 0x203040);
+        let cfg = b"[desktop.appearanceLightChromeTheme]\ncontrast=95\nopaqueWindows=false";
+        let light = Theme::parse(&cfg[..]).unwrap().palette(false);
+        assert_ne!(light.bg, Theme::default().palette(false).bg);
+    }
+
+    #[test]
     fn system_mode_uses_independent_light_and_dark_colors() {
         let cfg = r##"
             [desktop]
             appearanceTheme = "system"
             [desktop.appearanceDarkChromeTheme]
+            opaqueWindows = true
             accent = "#0169CC"
             ink = "#FCFCFC"
             surface = "#111111"
             [desktop.appearanceDarkChromeTheme.semanticColors]
             accent = "#AAAAAA"
             [desktop.appearanceLightChromeTheme]
+            opaqueWindows = true
             surface = '#f4f7fb'
             ink = '#222629'
             accent = '#fac725'

@@ -247,7 +247,11 @@ impl Controller {
                 native.hide();
                 self.visible = false;
             }
-            self.next_host = now + Duration::from_millis(350);
+            #[cfg(windows)]
+            let delay = if native.dialog_visible() { 90 } else { 350 };
+            #[cfg(not(windows))]
+            let delay = 350;
+            self.next_host = now + Duration::from_millis(delay);
             return;
         };
         let (target, compact) = host.layout(self.user_fold, self.sidebar, self.state.scale);

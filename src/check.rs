@@ -157,11 +157,11 @@ fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
         require(drew, "Slint did not render the preview")?;
     }
     let pixels = buffer.as_bytes();
-    if matches!(name, "expanded.png" | "light.png") {
-        let (bg, ink, accent) = if name == "expanded.png" {
-            ([17, 17, 17], [252, 252, 252], [1, 105, 204])
-        } else {
-            ([244, 247, 251], [34, 38, 41], [155, 39, 116])
+    if matches!(name, "expanded.png" | "light.png" | "docked.png") {
+        let (bg, ink, accent) = match name {
+            "expanded.png" => ([17, 17, 17], [252, 252, 252], [1, 105, 204]),
+            "docked.png" => ([28, 28, 28], [255, 255, 255], [51, 156, 255]),
+            _ => ([244, 247, 251], [34, 38, 41], [155, 39, 116]),
         };
         let count = |rgb: [u8; 3]| pixels.chunks_exact(3).filter(|p| *p == rgb).count();
         require(count(bg) > 50_000, "configured background was altered")?;
@@ -244,19 +244,25 @@ fn exercise(output: &Path) -> Check {
         [desktop]
         appearanceTheme = "system"
         [desktop.appearanceLightChromeTheme]
+        opaqueWindows = true
         surface = "#f4f7fb"
         ink = "#222629"
         accent = "#9b2774"
         [desktop.appearanceDarkChromeTheme]
+        opaqueWindows = true
         surface = "#111111"
         ink = "#fcfcfc"
         accent = "#0169cc"
     "##;
     let theme = Theme::parse(colors.as_bytes())?;
-    for (dark, name) in [(false, "light.png"), (true, "expanded.png")] {
+    for (palette, name) in [
+        (Theme::default().palette(true), "docked.png"),
+        (theme.palette(false), "light.png"),
+        (theme.palette(true), "expanded.png"),
+    ] {
         {
             let mut controller = app.borrow_mut();
-            controller.state.palette = theme.palette(dark);
+            controller.state.palette = palette;
             controller.state.draw(&ui);
         }
         require(
@@ -429,8 +435,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "11 projects, 3 sections, 24 sessions, local clock and day labels\n",
                 "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
                 "Follow setting, session opening and explicit workspace selection passed\n",
-                "Exact foreground, background and accent in light and dark modes passed\n",
-                "Expanded 480x716, narrow 296x620, compact 38x58, eleven PNG previews\n"
+                "Opaque and translucent sidebar backgrounds, text and accent passed\n",
+                "Expanded 480x716, narrow 296x620, compact 38x58, twelve PNG previews\n"
             ))?;
             Ok(())
         }

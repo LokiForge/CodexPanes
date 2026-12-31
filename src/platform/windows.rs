@@ -368,7 +368,11 @@ impl Native {
     pub fn reveal(&mut self) {
         self.checked = None;
         self.lookup = None;
-        self.reader.reset();
+        self.reader.reveal();
+    }
+
+    pub fn dialog_visible(&self) -> bool {
+        self.reader.dialog_visible()
     }
 
     fn select_client(&mut self, front: HWND) -> Option<()> {
@@ -420,13 +424,19 @@ impl Native {
         let client = self.client.as_ref()?;
         let (r, dots) = client.bounds()?;
         let dpi = dots as f64 / 96.;
+        let request = geometry::Request::new(client.hwnd, client.pid, r, dots, saved_width);
+        let viewport = self.reader.sample(request);
+        // Suspend the whole overlay, not the user's expanded/collapsed choice.
+        // A click within the viewer must not look like an account-menu click.
+        if self.reader.dialog_visible() {
+            self.avatar_held = false;
+            return None;
+        }
         let held = avatar_down(client.hwnd, r, dpi);
         if held && !self.avatar_held {
             let _ = COMMAND.compare_exchange(0, 4, Ordering::Relaxed, Ordering::Relaxed);
         }
         self.avatar_held = held;
-        let request = geometry::Request::new(client.hwnd, client.pid, r, dots, saved_width);
-        let viewport = self.reader.sample(request);
         self.sampled_origin = (r.left, r.top);
         Some(Host {
             x: r.left,
@@ -805,6 +815,32 @@ mod geometry {
                 && self.hint == other.hint
         }
 
+        // Clip before comparing fractions. Coordinates can be negative on a
+        // secondary monitor. A full-height settings rail or an ordinary popup
+        // cannot qualify simply by having a dialog role.
+        fn covers_client(self, r: RECT) -> bool {
+            let x = |p| (p as f64 - self.x as f64) / self.w as f64;
+            let y = |p| (p as f64 - self.y as f64) / self.h as f64;
+            let (l, t, right, bottom) = (x(r.left), y(r.top), x(r.right), y(r.bottom));
+            l <= 0.20
+                && right >= 0.80
+                && t <= 0.24
+                && bottom >= 0.76
+                && right.min(1.) - l.max(0.) >= 0.66
+                && bottom.min(1.) - t.max(0.) >= 0.58
+        }
+
+        fn fills_client(self, r: RECT) -> bool {
+            // Only a virtual Window *inside* the web document qualifies for
+            // the legacy provider fallback. Ordinary top-level windows don't.
+            let x = self.w / 12;
+            let y = self.h / 9;
+            r.left <= self.x + x
+                && r.right >= self.x + self.w - x
+                && r.top <= self.y + y
+                && r.bottom >= self.y + self.h - y
+        }
+
         fn viewport(self, r: RECT, navigation: bool) -> Option<Reading> {
             let left = r.left.saturating_sub(self.x);
             let top = r.top.saturating_sub(self.y);
@@ -843,14 +879,71 @@ mod geometry {
         Measured(i32, i32, u32, u32),
     }
 
+    // A preview is transient and orthogonal to the sidebar's visibility. Keep
+    // the last layout intact until layout sampling resumes after the preview.
+    #[derive(Clone, Copy)]
+    enum Inspection {
+        Dialog,
+        Clear(Option<Reading>),
+        Unknown,
+    }
+
+    #[derive(Default)]
+    struct Preview {
+        last: Option<Request>,
+        closing: bool,
+    }
+
+    impl Preview {
+        fn visible_at(&self, now: Instant) -> bool {
+            self.last.is_some_and(|last| {
+                now.saturating_duration_since(last.when) < Duration::from_millis(700)
+            })
+        }
+
+        fn update(&mut self, source: Request, result: Inspection) {
+            match result {
+                Inspection::Dialog => {
+                    self.last = Some(source);
+                    self.closing = false;
+                }
+                // Ignore a single transient miss when Chromium rebuilds its
+                // accessibility tree, but never wait forever on a failed provider.
+                Inspection::Clear(_) if self.last.is_some() => {
+                    if self.closing {
+                        self.last = None;
+                    }
+                    self.closing = true;
+                }
+                _ => {}
+            }
+        }
+
+        fn retain_for(&mut self, next: Request) {
+            if let Some(last) = self.last {
+                if last.pid != next.pid || last.handle != next.handle {
+                    *self = Self::default();
+                } else {
+                    // A resize (including entering full screen) invalidates the
+                    // sidebar bounds but must not flash a pane over a viewer.
+                    // Do not extend the lifetime of an old positive reading.
+                    self.last = Some(Request {
+                        when: last.when,
+                        ..next
+                    });
+                }
+            }
+        }
+    }
+
     struct Worker {
-        send: SyncSender<Request>,
-        receive: Receiver<(Request, Reading)>,
+        send: SyncSender<(Request, bool)>,
+        receive: Receiver<(Request, Inspection)>,
     }
 
     impl Worker {
         fn start() -> Option<Self> {
-            let (send, requests) = mpsc::sync_channel::<Request>(1);
+            let (send, requests) = mpsc::sync_channel::<(Request, bool)>(1);
             let (responses, receive) = mpsc::channel();
             std::thread::Builder::new()
                 .name("sidebar-bounds".into())
@@ -865,8 +958,9 @@ mod geometry {
                     ) {
                         let _ = client.SetConnectionTimeout(120);
                         let _ = client.SetTransactionTimeout(140);
-                        while let Ok(req) = requests.recv() {
-                            let answer = inspect(&client, req).unwrap_or(Reading::Unavailable);
+                        while let Ok((req, layout)) = requests.recv() {
+                            let answer =
+                                inspect(&client, req, layout).unwrap_or(Inspection::Unknown);
                             if responses.send((req, answer)).is_err() {
                                 break;
                             }
@@ -885,6 +979,9 @@ mod geometry {
         outstanding: bool,
         last: Option<(Request, Reading)>,
         next: Option<Instant>,
+        next_layout: Option<Instant>,
+        preview: Preview,
+        foreground: bool,
         reset_at: Option<Instant>,
         saw_sidebar: bool,
         consecutive_hidden: u8,
@@ -894,9 +991,21 @@ mod geometry {
         pub(super) fn reset(&mut self) {
             self.last = None;
             self.next = None;
+            self.next_layout = None;
+            self.preview = Preview::default();
             self.reset_at = Some(Instant::now());
             self.saw_sidebar = false;
             self.consecutive_hidden = 0;
+        }
+
+        pub(super) fn dialog_visible(&self) -> bool {
+            self.preview.visible_at(Instant::now())
+        }
+
+        pub(super) fn reveal(&mut self) {
+            let preview = std::mem::take(&mut self.preview);
+            self.reset();
+            self.preview = preview;
         }
 
         fn record(&mut self, source: Request, reading: Reading) {
@@ -940,8 +1049,15 @@ mod geometry {
 
         pub(super) fn sample(&mut self, request: Request) -> Option<Viewport> {
             let now = request.when;
-            if self.last.is_some_and(|(old, _)| !request.same_size(old)) {
+            let active = unsafe { super::GetForegroundWindow() } as usize == request.handle;
+            if self.last.is_some_and(|(old, _)| !request.same_size(old))
+                || self.preview.last.is_some_and(|old| !request.same_size(old))
+            {
+                let mut preview = std::mem::take(&mut self.preview);
+                preview.retain_for(request);
                 self.reset();
+                self.reset_at = Some(now);
+                self.preview = preview;
             }
             if self.worker.is_none() && self.next.is_none_or(|t| now >= t) {
                 self.worker = Worker::start();
@@ -949,25 +1065,54 @@ mod geometry {
                     self.next = Some(now + Duration::from_secs(30));
                 }
             }
-            if let Ok((source, reading)) = self.worker.as_ref()?.receive.try_recv() {
+            if let Ok((source, result)) = self.worker.as_ref()?.receive.try_recv() {
                 self.outstanding = false;
                 if request.same_size(source)
                     && source.when.elapsed() < Duration::from_millis(650)
                     && self.reset_at.is_none_or(|at| source.when >= at)
                 {
-                    self.record(source, reading);
-                    let delay = if matches!(reading, Reading::Unavailable) {
-                        1250
+                    self.preview.update(source, result);
+                    if let Inspection::Clear(Some(reading)) = result {
+                        if !self.dialog_visible() {
+                            self.record(source, reading);
+                            let delay = if matches!(reading, Reading::Unavailable) {
+                                1250
+                            } else {
+                                320
+                            };
+                            self.next_layout = Some(now + Duration::from_millis(delay));
+                        }
+                    }
+                    let delay = if self.dialog_visible() {
+                        if active {
+                            80
+                        } else {
+                            260
+                        }
+                    } else if matches!(result, Inspection::Unknown) {
+                        450
+                    } else if active {
+                        110
                     } else {
-                        320
+                        800
                     };
-                    self.next = Some(now + Duration::from_millis(delay));
+                    self.next = Some(source.when + Duration::from_millis(delay));
                 } else {
                     self.next = Some(now + Duration::from_millis(100));
                 }
             }
+            if active && !self.foreground {
+                self.next = None;
+            }
+            self.foreground = active;
             if !self.outstanding && self.next.is_none_or(|t| now >= t) {
-                self.outstanding = self.worker.as_ref()?.send.try_send(request).is_ok();
+                let layout = self.dialog_visible() || self.next_layout.is_none_or(|t| now >= t);
+                self.outstanding = self
+                    .worker
+                    .as_ref()?
+                    .send
+                    .try_send((request, layout))
+                    .is_ok();
                 self.next = Some(now + Duration::from_secs(5));
             }
             self.cached(request)
@@ -983,7 +1128,7 @@ mod geometry {
         saw_navigation: bool,
     }
 
-    unsafe fn inspect(client: &IUIAutomation2, req: Request) -> Option<Reading> {
+    unsafe fn inspect(client: &IUIAutomation2, req: Request, layout: bool) -> Option<Inspection> {
         if req.when.elapsed() > Duration::from_millis(250)
             || pid(req.handle as super::HWND) != req.pid
         {
@@ -995,11 +1140,20 @@ mod geometry {
             UIA_BoundingRectanglePropertyId,
             UIA_ControlTypePropertyId,
             UIA_IsOffscreenPropertyId,
-            UIA_LandmarkTypePropertyId,
+            UIA_AriaRolePropertyId,
+            UIA_NativeWindowHandlePropertyId,
         ] {
             cache.AddProperty(prop).ok()?;
         }
-        cache.AddPattern(UIA_ScrollPatternId).ok()?;
+        // Older Windows providers may not implement IUIAutomationElement9.
+        // Retain the ARIA and native modal-window paths on those versions.
+        let _ = cache.AddProperty(UIA_IsDialogPropertyId);
+        let _ = cache.AddPattern(UIA_WindowPatternId);
+        let _ = cache.AddProperty(UIA_WindowIsModalPropertyId);
+        if layout {
+            cache.AddProperty(UIA_LandmarkTypePropertyId).ok()?;
+            cache.AddPattern(UIA_ScrollPatternId).ok()?;
+        }
         let mut scan = Scan {
             walker: client.RawViewWalker().ok()?,
             cache,
@@ -1008,13 +1162,128 @@ mod geometry {
             main_at_left: false,
             saw_navigation: false,
         };
-        scan.visit(&root, 0, false).or_else(|| {
+        if scan.has_dialog(&root) {
+            return Some(Inspection::Dialog);
+        }
+        if !layout {
+            return Some(Inspection::Clear(None));
+        }
+        let reading = scan.visit(&root, 0, false).or_else(|| {
             (scan.main_at_left && !scan.saw_navigation && !scan.expired())
                 .then_some(Reading::Hidden)
+        });
+        Some(Inspection::Clear(Some(
+            reading.unwrap_or(Reading::Unavailable),
+        )))
+    }
+
+    fn dialog_role(role: &str) -> bool {
+        role.split_ascii_whitespace().any(|token| {
+            token.eq_ignore_ascii_case("dialog") || token.eq_ignore_ascii_case("alertdialog")
         })
     }
 
     impl Scan {
+        unsafe fn is_dialog(
+            &self,
+            node: &IUIAutomationElement,
+            kind: UIA_CONTROLTYPE_ID,
+            bounds: RECT,
+            in_document: bool,
+        ) -> bool {
+            let role = node.CachedAriaRole().ok();
+            if role
+                .as_ref()
+                .is_some_and(|role| dialog_role(&role.to_string()))
+                || node
+                    .cast::<IUIAutomationElement9>()
+                    .and_then(|e| e.CachedIsDialog())
+                    .is_ok_and(|b| b.as_bool())
+            {
+                return true;
+            }
+            if kind != UIA_WindowControlTypeId {
+                return false;
+            }
+            if node
+                .GetCachedPatternAs::<IUIAutomationWindowPattern>(UIA_WindowPatternId)
+                .and_then(|p| p.CachedIsModal())
+                .is_ok_and(|b| b.as_bool())
+            {
+                return true;
+            }
+            in_document
+                && self.request.fills_client(bounds)
+                && role.is_some_and(|role| role.is_empty())
+                && node
+                    .CachedNativeWindowHandle()
+                    .is_ok_and(|handle| handle.0.is_null())
+        }
+
+        // Chromium portals often follow the document's normal content. Probe
+        // broad containers last-child first, breadth-first, before searching
+        // the sidebar. Neither a sidebar match nor its left-edge filter can
+        // obscure a modal in another branch. Never search the whole desktop.
+        unsafe fn has_dialog(&self, root: &IUIAutomationElement) -> bool {
+            let mut queue = std::collections::VecDeque::from([(root.clone(), 0u8, false)]);
+            let mut budget = 56;
+            while let Some((parent, depth, in_document)) = queue.pop_front() {
+                if budget == 0 || self.request.when.elapsed() >= Duration::from_millis(95) {
+                    break;
+                }
+                let mut next = self
+                    .walker
+                    .GetLastChildElementBuildCache(&parent, &self.cache);
+                for _ in 0..16 {
+                    let Ok(child) = next else {
+                        break;
+                    };
+                    budget -= 1;
+                    if let (Ok(bounds), Ok(kind), Ok(offscreen)) = (
+                        child.CachedBoundingRectangle(),
+                        child.CachedControlType(),
+                        child.CachedIsOffscreen(),
+                    ) {
+                        let large = self.request.covers_client(bounds);
+                        if !offscreen.as_bool()
+                            && large
+                            && self.is_dialog(&child, kind, bounds, in_document)
+                        {
+                            return true;
+                        }
+                        // Some accessibility wrappers around a fixed-position
+                        // portal have no bounds. They cannot themselves hide us.
+                        let empty = bounds.right <= bounds.left || bounds.bottom <= bounds.top;
+                        if depth < 24
+                            && (large || empty)
+                            && [
+                                UIA_GroupControlTypeId,
+                                UIA_DocumentControlTypeId,
+                                UIA_PaneControlTypeId,
+                                UIA_WindowControlTypeId,
+                                UIA_CustomControlTypeId,
+                                UIA_TabControlTypeId,
+                            ]
+                            .contains(&kind)
+                        {
+                            queue.push_back((
+                                child.clone(),
+                                depth + 1,
+                                in_document || kind == UIA_DocumentControlTypeId,
+                            ));
+                        }
+                    }
+                    if budget == 0 || self.request.when.elapsed() >= Duration::from_millis(95) {
+                        break;
+                    }
+                    next = self
+                        .walker
+                        .GetPreviousSiblingElementBuildCache(&child, &self.cache);
+                }
+            }
+            false
+        }
+
         fn expired(&self) -> bool {
             self.remaining == 0 || self.request.when.elapsed() > Duration::from_millis(260)
         }
@@ -1115,6 +1384,133 @@ mod geometry {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn dialog_request() -> Request {
+            Request {
+                handle: 7,
+                pid: 11,
+                x: -1800,
+                y: -120,
+                w: 1600,
+                h: 1000,
+                dpi: 1.5,
+                hint: Some(320.),
+                when: Instant::now(),
+            }
+        }
+
+        #[test]
+        fn preview_requires_a_large_centered_dialog_not_a_menu_or_side_panel() {
+            assert!(dialog_role("dialog"));
+            assert!(dialog_role("  ALERTDIALOG "));
+            assert!(!dialog_role("document"));
+            assert!(!dialog_role("dialog-trigger"));
+            let request = dialog_request();
+            let full = RECT {
+                left: -1800,
+                top: -120,
+                right: -200,
+                bottom: 880,
+            };
+            assert!(request.covers_client(full));
+            assert!(request.fills_client(full));
+            assert!(!request.fills_client(RECT {
+                left: -1620,
+                top: 0,
+                right: -380,
+                bottom: 760
+            }));
+            assert!(request.covers_client(RECT {
+                left: -1620,
+                top: 0,
+                right: -380,
+                bottom: 760
+            }));
+            assert!(!request.covers_client(RECT {
+                left: -1270,
+                top: 100,
+                right: -730,
+                bottom: 670
+            }));
+            assert!(!request.covers_client(RECT {
+                left: -1200,
+                ..full
+            }));
+            assert!(!request.covers_client(RECT {
+                right: -1450,
+                ..full
+            }));
+            assert!(!request.covers_client(RECT { top: 580, ..full }));
+            assert!(!request.covers_client(RECT {
+                left: 0,
+                right: 1600,
+                ..full
+            }));
+        }
+
+        #[test]
+        fn preview_temporarily_suspends_both_open_and_collapsed_layouts() {
+            let req = dialog_request();
+            for folded in [false, true] {
+                let mut reader = Reader::default();
+                reader.record(req, Reading::Measured(1, 188, 480, 696));
+                if folded {
+                    reader.record(req, Reading::Hidden);
+                    reader.record(req, Reading::Hidden);
+                }
+                let before = reader.cached(req).unwrap();
+                reader.preview.update(req, Inspection::Dialog);
+                assert!(reader.preview.visible_at(req.when));
+                reader.preview.update(req, Inspection::Clear(None));
+                assert!(
+                    reader.preview.visible_at(req.when),
+                    "one miss should not flash the pane"
+                );
+                reader.preview.update(req, Inspection::Dialog);
+                reader.preview.update(req, Inspection::Clear(None));
+                assert!(reader.preview.visible_at(req.when));
+                reader.preview.update(req, Inspection::Clear(None));
+                assert!(!reader.preview.visible_at(req.when));
+                let after = reader.cached(req).unwrap();
+                assert_eq!(
+                    (before.x, before.y, before.width, before.height),
+                    (after.x, after.y, after.width, after.height)
+                );
+            }
+        }
+
+        #[test]
+        fn missing_uia_or_a_different_window_does_not_leave_an_invisible_overlay() {
+            let req = dialog_request();
+            let mut state = Preview::default();
+            state.update(req, Inspection::Unknown);
+            assert!(!state.visible_at(req.when));
+            state.update(req, Inspection::Dialog);
+            let later = req.when + Duration::from_millis(400);
+            state.retain_for(Request {
+                w: 2100,
+                dpi: 2.,
+                when: later,
+                ..req
+            });
+            assert!(state.visible_at(later));
+            state.update(req, Inspection::Unknown);
+            assert!(!state.visible_at(req.when + Duration::from_millis(750)));
+            state.retain_for(Request { handle: 8, ..req });
+            assert!(state.last.is_none());
+            let mut reader = Reader::default();
+            reader.preview.update(req, Inspection::Dialog);
+            reader.reveal();
+            assert!(
+                reader.preview.visible_at(req.when),
+                "a second launch cannot cover a preview"
+            );
+            reader.reset();
+            assert!(
+                !reader.preview.visible_at(req.when),
+                "a different host must not stay hidden"
+            );
+        }
 
         #[test]
         fn a_main_landmark_does_not_lose_the_panel_or_the_recovery_tab() {

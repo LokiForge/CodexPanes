@@ -95,7 +95,7 @@ static CGWindowID CPVisibleWindow(NSRunningApplication *app, CGRect *frame) {
 #pragma mark - Read-only AX geometry
 
 typedef NS_ENUM(uint8_t, CPVisibility) {
-    CPUnknown = 0, CPHidden, CPMeasured
+    CPUnknown = 0, CPHidden, CPMeasured, CPCovered
 };
 
 typedef struct {
@@ -143,6 +143,60 @@ static BOOL CPSidebarRect(CGRect area, CGRect frame) {
            area.size.height > 80 && area.size.width < frame.size.width &&
            CGRectGetMaxX(area) <= CGRectGetMaxX(frame) && area.origin.y > frame.origin.y &&
            CGRectGetMaxY(area) <= CGRectGetMaxY(frame);
+}
+
+// Same clipped coverage and centering thresholds as Windows. A sheet or
+// dialog role alone must never hide the panel for a small prompt or menu.
+static BOOL CPCoversClient(CGRect area, CGRect frame) {
+    CGFloat w = frame.size.width, h = frame.size.height;
+    CGRect clipped = CGRectIntersection(area, frame);
+    return !CGRectIsEmpty(clipped) &&
+           CGRectGetMinX(clipped) <= frame.origin.x + 0.20 * w &&
+           CGRectGetMaxX(clipped) >= frame.origin.x + 0.80 * w &&
+           CGRectGetMinY(clipped) <= frame.origin.y + 0.24 * h &&
+           CGRectGetMaxY(clipped) >= frame.origin.y + 0.76 * h &&
+           clipped.size.width >= 0.66 * w && clipped.size.height >= 0.58 * h;
+}
+
+// A qualifying preview covers the center. Ask only the host application for
+// the element there, then inspect its ancestors, independent of sidebar cache.
+// 1 = covered, 0 = clear, -1 = AX unavailable or the bounded walk expired.
+static int CPPreview(pid_t pid, CGRect frame) {
+    NSTimeInterval deadline = CPNow() + 0.10;
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    if (!app) return -1;
+    AXUIElementRef application = (__bridge AXUIElementRef)app;
+    AXUIElementSetMessagingTimeout(application, 0.04f);
+    AXUIElementRef hit = NULL;
+    if (AXUIElementCopyElementAtPosition(application, (float)CGRectGetMidX(frame),
+                                         (float)CGRectGetMidY(frame), &hit) != kAXErrorSuccess) return -1;
+    id node = CFBridgingRelease(hit);
+    NSArray *keys = @[@"AXRole", @"AXSubrole", @"AXModal", @"AXParent"];
+    NSArray *dialogs = @[@"AXDialog", @"AXSheet", @"AXSystemDialog",
+                         @"AXApplicationDialog", @"AXApplicationAlertDialog"];
+    for (int depth = 0; depth < 24 && CPNow() < deadline && CPElement(node); ++depth) {
+        AXUIElementRef element = (__bridge AXUIElementRef)node;
+        AXUIElementSetMessagingTimeout(element, 0.04f);
+        CFArrayRef raw = NULL;
+        if (AXUIElementCopyMultipleAttributeValues(element, (__bridge CFArrayRef)keys, 0, &raw)
+            != kAXErrorSuccess) return -1;
+        NSArray *attrs = CFBridgingRelease(raw);
+        if (attrs.count != keys.count) return -1;
+        id role = attrs[0], subrole = attrs[1], modal = attrs[2];
+        BOOL dialog = [dialogs containsObject:role] || [dialogs containsObject:subrole] ||
+                      ([modal isKindOfClass:NSNumber.class] && [modal boolValue]);
+        if (dialog) {
+            CGRect area;
+            if (!CPBounds(node, &area)) return -1;
+            // A separate top-level dialog can itself be the Quartz candidate.
+            // Comparing it with itself would make a tiny prompt look full-screen.
+            if ([role isEqual:@"AXWindow"] && CPMatches(area, frame)) return 0;
+            return CPCoversClient(area, frame) ? 1 : 0;
+        }
+        if ([role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) return 0;
+        node = attrs[3];
+    }
+    return -1;
 }
 
 typedef struct {
@@ -203,10 +257,22 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     id _window;
     id _scroll;
     NSTimeInterval _expiration;
+    NSTimeInterval _coveredUntil;
+    BOOL _missedOnce;
 }
 
 - (CPMeasurement)readPID:(pid_t)pid window:(CGWindowID)windowID frame:(CGRect)target {
     CPMeasurement unknown = {0};
+    int preview = CPPreview(pid, target);
+    NSTimeInterval now = CPNow();
+    if (preview > 0) {
+        _coveredUntil = now + 0.85;
+        _missedOnce = NO;
+    } else if (preview == 0) {
+        if (_missedOnce) _coveredUntil = 0;
+        _missedOnce = YES;
+    }
+    if (now < _coveredUntil) return (CPMeasurement){.kind = CPCovered};
     CGRect frame, area;
     BOOL cached = pid == _pid && windowID == _windowID && CPNow() < _expiration &&
                   CPBounds(_window, &frame) && CPMatches(frame, target) &&
@@ -263,7 +329,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     CGWindowID _windowID;
     CPSidebarReader *_reader;
     CPMeasurement _measurement;
-    BOOL _pending, _trusted;
+    BOOL _pending, _trusted, _covered;
     NSTimeInterval _nextRead, _nextTrust;
     uint8_t _action;
 }
@@ -338,6 +404,7 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
         _nextTrust = now + (_trusted ? 1 : 2);
         if (!_trusted) {
             _measurement = (CPMeasurement){0};
+            _covered = NO;
             _reader = nil;
         }
     }
@@ -357,8 +424,11 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
                 owner->_pending = NO;
                 if (owner->_reader != reader || owner->_windowID != windowID ||
                     owner->_host.processIdentifier != pid) return;
-                owner->_measurement = result;
-                owner->_nextRead = CPNow() + (result.kind == CPMeasured ? 0.08 : 0.5);
+                // Suspension is independent of the last good viewport and
+                // never modifies the user's folded state in the Rust layer.
+                owner->_covered = result.kind == CPCovered;
+                if (!owner->_covered) owner->_measurement = result;
+                owner->_nextRead = CPNow() + (owner->_covered || result.kind == CPMeasured ? 0.08 : 0.5);
             });
         }
     });
@@ -400,12 +470,13 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     if (windowID == kCGNullWindowID) return NO;
     if (windowID != _windowID) {
         _measurement = (CPMeasurement){0};
+        _covered = NO;
         _reader = nil;
         _nextRead = 0;
         _windowID = windowID;
     }
     [self readSidebar:frame];
-    if (_measurement.kind == CPHidden) return NO;
+    if (_covered || _measurement.kind == CPHidden) return NO;
 
     *reading = (CPReading){0};
     reading->frame = CPPoints(frame);
