@@ -48,4 +48,4 @@ Mac 版仅构建 arm64，使用临时签名，未经 Apple 公证。Windows 版�
 bash macOS/build.sh
 ```
 
-脚本运行模拟索引测试，编译 SwiftUI / AppKit 应用，检查架构和签名，生成 `dist/CodexPanes-macOS-arm64.zip`。
+脚本编译 SwiftUI / AppKit 应用，检查架构和签名，生成 `dist/CodexPanes-macOS-arm64.zip`。构建过程中不会启动应用。独立的模拟索引测试保存在 `macOS/tests/CatalogTests.swift`，可按需运行。
