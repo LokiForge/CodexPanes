@@ -17,16 +17,16 @@ use std::{cell::RefCell, error::Error, fs, io::BufWriter, path::Path, rc::Rc, ti
 
 type Check = Result<(), Box<dyn Error>>;
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
+struct Offscreen(Rc<MinimalSoftwareWindow>, Rc<std::cell::Cell<u64>>);
 
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
 
-    // No wall-clock animation or blinking caret in snapshots.
+    // Only advance the clock when testing the running indicator.
     fn duration_since_start(&self) -> Duration {
-        Duration::from_millis(100)
+        Duration::from_millis(self.1.get())
     }
 
     fn cursor_flash_cycle(&self) -> Duration {
@@ -112,6 +112,7 @@ fn sample() -> Result<State, Box<dyn Error>> {
         .enumerate()
         .map(|(i, &title)| Chat {
             id: format!("00000000-0000-4000-8000-{:012}", i + 1),
+            history_id: Some(format!("00000000-0000-4000-8000-{:012}", i + 1)),
             title: title.into(),
             project_id: projects[i % projects.len()].id.clone(),
             updated_at: anchor.timestamp() - ((i / 6) * 86400 + (i % 6) * 5100) as i64,
@@ -144,7 +145,7 @@ fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     platform::update_timers_and_animations();
 }
 
-fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
+fn frame(window: &MinimalSoftwareWindow) -> Result<SharedPixelBuffer<Rgb8Pixel>, Box<dyn Error>> {
     let size = window.size();
     let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(size.width, size.height);
     // Flush bindings after model changes and allow ListView to measure visible rows.
@@ -156,6 +157,12 @@ fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
         });
         require(drew, "Slint did not render the preview")?;
     }
+    Ok(buffer)
+}
+
+fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
+    let size = window.size();
+    let buffer = frame(window)?;
     let pixels = buffer.as_bytes();
     if matches!(name, "expanded.png" | "light.png" | "docked.png") {
         let (bg, ink, accent) = match name {
@@ -195,7 +202,8 @@ fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
 
 fn exercise(output: &Path) -> Check {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    platform::set_platform(Box::new(Offscreen(window.clone())))?;
+    let clock = Rc::new(std::cell::Cell::new(100));
+    platform::set_platform(Box::new(Offscreen(window.clone(), clock.clone())))?;
     let ui = Panel::new()?;
     let state = sample()?;
     state.draw(&ui);
@@ -272,6 +280,62 @@ fn exercise(output: &Path) -> Check {
         preview(&window, output, name)?;
     }
 
+    // Change activity without replacing the model or changing selection.
+    let publish = |revision, keys: &[&str]| {
+        let ids = keys.iter().map(|s| s.to_string()).collect();
+        let mut c = app.borrow_mut();
+        c.events
+            .send(crate::Update::Activity(revision, Some(ids)))
+            .unwrap();
+        c.poll(&ui);
+    };
+    let rows = ui.get_sessions();
+    let busy = [first.key.as_str(), third.key.as_str()];
+    publish(0, &busy);
+    require(
+        rows.iter().filter(|r| r.running).count() == 2,
+        "update in place",
+    )?;
+    let before = frame(&window)?;
+    preview(&window, output, "running.png")?;
+    clock.set(340);
+    let after = frame(&window)?;
+    preview(&window, output, "running-next.png")?;
+    let mut changed = 0;
+    for (index, (a, b)) in before
+        .as_bytes()
+        .chunks_exact(3)
+        .zip(after.as_bytes().chunks_exact(3))
+        .enumerate()
+    {
+        if a != b {
+            let (x, y) = (index % 480, index / 480);
+            require(
+                (441..464).contains(&x) && ((91..114).contains(&y) || (227..250).contains(&y)),
+                "animation moved other row content",
+            )?;
+            changed += 1;
+        }
+    }
+    require(changed > 32, "running arc did not rotate")?;
+    publish(1, &[]);
+    require(
+        rows.row_data(0).is_some_and(|r| r.running),
+        "stale activity result accepted",
+    )?;
+    publish(0, &[third.key.as_str()]);
+    require(
+        rows.row_data(0).is_some_and(|r| !r.running)
+            && rows.row_data(2).is_some_and(|r| r.running)
+            && ui.get_active_id() == first.key,
+        "finish or selection changed wrong row",
+    )?;
+    publish(0, &[]);
+    require(
+        !rows.iter().any(|r| r.running),
+        "completed turns still spinning",
+    )?;
+    publish(0, &busy);
     // Exercise real Slint hit targets, not only the model callbacks.
     let layout = (ui.get_chat_left(), ui.get_chat_top());
     require(
@@ -288,6 +352,10 @@ fn exercise(output: &Path) -> Check {
         )?;
     }
     click(&window, 76., 62.);
+    require(
+        ui.get_sessions().iter().filter(|r| r.running).count() == 1,
+        "activity in filtered project",
+    )?;
     require(
         ui.get_sessions().row_count() == 3,
         "actual project row click",
@@ -366,10 +434,22 @@ fn exercise(output: &Path) -> Check {
     )?;
 
     ui.invoke_search();
+    ui.set_query("邀请页".into());
+    action("search", "邀请页");
+    require(
+        ui.get_sessions().row_count() == 1
+            && ui
+                .get_sessions()
+                .row_data(0)
+                .is_some_and(|c| c.key == third.key && c.running),
+        "search keeps activity attached to its thread",
+    )?;
     ui.set_query("登录".into());
     action("search", "登录");
     require(
-        ui.get_searching() && ui.get_sessions().row_count() == 3,
+        ui.get_searching()
+            && ui.get_sessions().row_count() == 3
+            && !ui.get_sessions().iter().any(|c| c.running),
         "title search",
     )?;
     preview(&window, output, "search.png")?;
@@ -390,7 +470,7 @@ fn exercise(output: &Path) -> Check {
             && ui
                 .get_sessions()
                 .row_data(23)
-                .is_some_and(|c| c.key == first.key),
+                .is_some_and(|c| c.key == first.key && c.running),
         "reverse activity order",
     )?;
     action("sort", "");
@@ -457,7 +537,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
                 "Follow setting, session opening and explicit workspace selection passed\n",
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
-                "Expanded 480x716, narrow 296x620, compact 38x58, twelve PNG previews\n"
+                "Activity, motion, completion, scope isolation and sorting passed\n",
+                "Expanded 480x716, narrow 296x620, compact 38x58, fourteen PNG previews\n"
             ))?;
             Ok(())
         }

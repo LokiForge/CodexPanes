@@ -77,13 +77,39 @@ export component ProjectRow inherits Rectangle {
     }
 }
 
+// Animate the arc endpoints directly. The software renderer does not rotate Paths.
+component RunningArc inherits Rectangle {
+    in property <color> ink;
+    private property <angle> phase: mod(animation-tick(), 960ms) / 960ms * 360deg;
+    Path {
+        viewbox-width: 24; viewbox-height: 24;
+        stroke:root.ink; stroke-width:2px; opacity:0.20;
+        commands:"M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2";
+    }
+    Path {
+        viewbox-width: 24; viewbox-height: 24;
+        stroke:root.ink; stroke-width:2px; stroke-line-cap:round;
+        MoveTo {
+            x:12 + 10 * cos(root.phase);
+            y:12 + 10 * sin(root.phase);
+        }
+        ArcTo {
+            radius-x:10; radius-y:10; sweep:true; large-arc:true;
+            x:12 + 10 * cos(root.phase + 240deg);
+            y:12 + 10 * sin(root.phase + 240deg);
+        }
+    }
+}
+
 export component ChatRow inherits Rectangle {
     in property <Palette> p;
     in property <Chat> item;
     in property <bool> selected;
+    in property <bool> animate-running;
     callback open();
     property <float> s:p.scale;
     property <length> day-height:item.day==""?0px:29px*s;
+    private property <length> ring-size:clamp(15px*s,14px,16px);
     height:day-height + 68px*s;
     if root.item.day!="":Text {
         x:18px; y:0; height:root.day-height; width:parent.width - 26px; vertical-alignment:center;
@@ -96,10 +122,16 @@ export component ChatRow inherits Rectangle {
             x:0; y:(parent.height - self.height)/2; width:3px; height:32px*root.s;
             border-radius:2px; background:root.p.accent;
         }
-        Text {
-            x:12px; y:10px*root.s; height:21px*root.s; width:parent.width - 24px;
+        summary := Text {
+            x:12px; y:10px*root.s; height:21px*root.s;
+            width:max(0px,parent.width - 24px - (root.item.running ? root.ring-size + 7px : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
+        }
+        if root.item.running && root.animate-running: RunningArc {
+            width:root.ring-size; height:self.width; ink:root.p.accent;
+            x:parent.width - self.width - 12px;
+            y:summary.y + (summary.height - self.height)/2;
         }
         Icon {
             x:12px; y:root.s * 39px; width:14px*root.s; height:self.width;
@@ -118,6 +150,7 @@ export component ChatRow inherits Rectangle {
         touch := TouchArea {
             mouse-cursor:pointer; accessible-role:button;
             accessible-label:root.item.title+" "+root.item.project+" "+root.item.clock;
+            accessible-description:root.item.running?"会话运行中":"";
             clicked=>{root.open();}
         }
     }

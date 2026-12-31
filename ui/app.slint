@@ -26,6 +26,7 @@ export component Panel inherits Window {
     in property <bool> oldest;
     in property <bool> follow-enabled;
     in property <bool> compact;
+    in property <bool> pause-indicators;
     in property <bool> narrow;
     in property <int> total;
     in property <float> left;
@@ -150,6 +151,7 @@ export component Panel inherits Window {
                     mouse-drag-pan-enabled:false;
                     for chat in root.sessions : ChatRow {
                         item:chat; p:root.p; selected:root.active-id==chat.key;
+                        animate-running:!root.pause-indicators && !root.settings && !root.account && !root.project-mode;
                         open=>{keys.focus();root.action("chat",chat.key);}
                     }
                 }

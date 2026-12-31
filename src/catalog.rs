@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 
+pub mod activity;
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Catalog {
     pub projects: Vec<Project>,
@@ -26,6 +28,7 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Chat {
     pub id: String,
+    pub history_id: Option<String>,
     pub title: String,
     pub project_id: String,
     pub updated_at: i64,
@@ -393,13 +396,18 @@ fn threads(
     } else {
         "''"
     };
+    let rollout = if fields.contains("rollout_path") {
+        "t.rollout_path"
+    } else {
+        "NULL"
+    };
     let tie = if fields.contains("recency_at_ms") {
         "t.recency_at_ms DESC,"
     } else {
         ""
     };
     let sql = format!(
-        "SELECT t.id, coalesce({},''), {project}, {cwd}, coalesce({},0) AS activity
+        "SELECT t.id, coalesce({},''), {project}, {cwd}, coalesce({},0) AS activity, {rollout}
          FROM threads t WHERE {} ORDER BY activity DESC, {tie} t.id DESC",
         titles.join(","),
         times.join(","),
@@ -421,6 +429,7 @@ fn threads(
         }
         results.push(Thread {
             chat: Chat {
+                history_id: activity::history_id(&id, row.get_ref(5)?.as_str().ok()),
                 id,
                 title,
                 project_id: row.get(2)?,

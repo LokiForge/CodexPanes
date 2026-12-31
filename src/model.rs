@@ -37,6 +37,7 @@ impl Filter {
 pub struct State {
     pub prefs: Preferences,
     pub catalog: Catalog,
+    running: HashSet<String>,
     pub filter: Filter,
     pub palette: ThemeColors,
     pub picker: String,
@@ -54,6 +55,7 @@ impl State {
             prefs,
             palette,
             catalog: Catalog::default(),
+            running: HashSet::new(),
             filter: Filter::All,
             picker: String::new(),
             scale: 1.,
@@ -89,7 +91,37 @@ impl State {
                     .clone(),
             );
         }
+        if !self.running.is_empty() {
+            self.running.retain(|id| {
+                !data.account_required
+                    && data.chats.iter().any(|c| {
+                        &c.id == id
+                            && self
+                                .catalog
+                                .chats
+                                .iter()
+                                .any(|old| old.id == c.id && old.history_id == c.history_id)
+                    })
+            });
+        }
         self.catalog = data;
+    }
+
+    // Keep the list model and its scroll position intact when a turn starts
+    // or finishes. Filtering and sorting will rebuild from the same ID set.
+    pub fn set_running(&mut self, ui: &Panel, running: HashSet<String>) {
+        if self.running == running {
+            return;
+        }
+        self.running = running;
+        let sessions = ui.get_sessions();
+        for (index, mut row) in sessions.iter().enumerate() {
+            let active = self.running.contains(row.key.as_str());
+            if row.running != active {
+                row.running = active;
+                sessions.set_row_data(index, row);
+            }
+        }
     }
     fn paint(&self, id: &str) -> (&'static str, u32) {
         let key = self
@@ -282,6 +314,7 @@ impl State {
             let accent = self.paint(&p.section_id).1;
             visible.push(Chat {
                 key: c.id.as_str().into(),
+                running: self.running.contains(&c.id),
                 title: c.title.replace(['\n', '\r'], " ").into(),
                 project: p.name.as_str().into(),
                 clock: time.format("%H:%M").to_string().into(),

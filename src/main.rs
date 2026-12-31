@@ -16,6 +16,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     rc::Rc,
     sync::mpsc,
     time::{Duration, Instant},
@@ -39,6 +40,7 @@ impl Scope {
 
 enum Update {
     Preferences(Theme, Option<f64>),
+    Activity(u64, Option<HashSet<String>>),
     Catalog(Result<catalog::Catalog, String>, Scope, Option<String>),
 }
 
@@ -57,6 +59,8 @@ struct Controller {
     rx: mpsc::Receiver<Update>,
     next_settings: Instant,
     next_catalog: Instant,
+    catalog_revision: u64,
+    last_activity: Instant,
     pending_settings: bool,
     pending_catalog: bool,
     next_host: Instant,
@@ -81,6 +85,8 @@ impl Controller {
             rx,
             next_settings: Instant::now(),
             next_catalog: Instant::now(),
+            catalog_revision: 0,
+            last_activity: Instant::now(),
             pending_settings: false,
             pending_catalog: false,
             next_host: Instant::now(),
@@ -120,6 +126,18 @@ impl Controller {
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Update::Activity(revision, running) => {
+                    if revision != self.catalog_revision || self.state.catalog.account_required {
+                        continue;
+                    }
+                    if let Some(running) = running {
+                        self.last_activity = Instant::now();
+                        self.state.set_running(ui, running);
+                    } else if self.last_activity.elapsed() >= Duration::from_secs(3) {
+                        // A short database lock should not make a busy indicator blink.
+                        self.state.set_running(ui, HashSet::new());
+                    }
+                }
                 Update::Preferences(theme, width) => {
                     self.pending_settings = false;
                     self.sidebar = width;
@@ -153,6 +171,8 @@ impl Controller {
                                 self.state.today = now.date_naive();
                                 let old_auto = self.state.prefs.auto_colors.clone();
                                 self.state.apply_catalog(data);
+                                self.catalog_revision = self.catalog_revision.wrapping_add(1);
+                                self.next_settings = Instant::now();
                                 if old_auto != self.state.prefs.auto_colors {
                                     self.modified();
                                 }
@@ -235,7 +255,13 @@ impl Controller {
             self.pending_settings = true;
             let events = self.events.clone();
             let scope = self.scope.clone();
+            let revision = self.catalog_revision;
+            let keys = (!ui.get_compact() && !self.state.catalog.account_required)
+                .then(|| catalog::activity::keys(&self.state.catalog));
             std::thread::spawn(move || {
+                if let Some(keys) = keys {
+                    let _ = events.send(Update::Activity(revision, catalog::activity::read(&keys)));
+                }
                 let _ = events.send(Update::Preferences(
                     Theme::read(),
                     catalog::sidebar_width(scope.anchor()),
@@ -245,6 +271,7 @@ impl Controller {
         let Some(host) = native.sample(self.sidebar, self.state.scale) else {
             if self.visible {
                 native.hide();
+                ui.set_pause_indicators(true);
                 self.visible = false;
             }
             #[cfg(windows)]
@@ -255,6 +282,10 @@ impl Controller {
             return;
         };
         let (target, compact) = host.layout(self.user_fold, self.sidebar, self.state.scale);
+        if !self.visible || ui.get_compact() != compact {
+            ui.set_pause_indicators(compact);
+            self.next_settings = now;
+        }
         if ui.get_compact() != compact {
             if compact {
                 self.state.picker.clear();
