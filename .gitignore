@@ -15,3 +15,7 @@ layout.json*
 .idea/
 *.png
 !docs/*.png
+/target/
+/out/
+.cargo/*
+!.cargo/config.toml

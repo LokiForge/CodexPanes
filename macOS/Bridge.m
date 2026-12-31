@@ -1,0 +1,585 @@
+// AppKit glue for src/platform/macos.rs. Compile with ARC and blocks enabled.
+// AppKit operations stay on the Slint main thread. AX IPC runs on a worker,
+// with at most one request per panel in flight. Migration uses Foundation only.
+
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <dispatch/dispatch.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    int32_t x, y;
+    uint32_t width, height;
+} CPRect;
+
+typedef struct {
+    CPRect frame, sidebar;
+    double titlebar;
+    uint8_t access, measured;
+} CPReading;
+
+_Static_assert(sizeof(CPRect) == 16 && sizeof(CPReading) == 48, "Unexpected Rust bridge layout");
+
+// Round inward. In particular, leave the native sidebar resize handle exposed.
+static CPRect CPPoints(CGRect rect) {
+    CGFloat x = ceil(CGRectGetMinX(rect)), y = ceil(CGRectGetMinY(rect));
+    return (CPRect){(int32_t)x, (int32_t)y,
+                    (uint32_t)fmax(0, floor(CGRectGetMaxX(rect)) - x),
+                    (uint32_t)fmax(0, floor(CGRectGetMaxY(rect)) - y)};
+}
+
+static NSTimeInterval CPNow(void) {
+    return NSProcessInfo.processInfo.systemUptime;
+}
+
+// Only use codex:// handlers matching the desktop application's bundle family.
+static NSArray<NSURL *> *CPClients(void) {
+    NSURL *probe = [NSURL URLWithString:@"codex://threads/new"];
+    NSMutableArray<NSURL *> *result = [NSMutableArray array];
+    for (NSURL *url in [NSWorkspace.sharedWorkspace URLsForApplicationsToOpenURL:probe]) {
+        NSBundle *bundle = [NSBundle bundleWithURL:url];
+        if (![bundle.bundleIdentifier.lowercaseString hasPrefix:@"com.openai."]) continue;
+        NSString *name = url.URLByDeletingPathExtension.lastPathComponent.lowercaseString;
+        NSString *exe = bundle.executableURL.lastPathComponent.lowercaseString;
+        if ([name isEqualToString:@"codex"] || [name isEqualToString:@"chatgpt"] ||
+            [exe isEqualToString:@"codex"] || [exe isEqualToString:@"chatgpt"]) {
+            [result addObject:url.URLByResolvingSymlinksInPath];
+        }
+    }
+    return result;
+}
+
+static NSRunningApplication *CPFindClient(void) {
+    NSArray<NSURL *> *clients = CPClients();
+    NSRunningApplication *fallback = nil;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (app.terminated || app.activationPolicy != NSApplicationActivationPolicyRegular ||
+            !app.bundleURL || ![clients containsObject:app.bundleURL.URLByResolvingSymlinksInPath]) continue;
+        if (app.active) return app;
+        if (!fallback || fallback.hidden) fallback = app;
+    }
+    return fallback;
+}
+
+// Keep the unclipped Quartz frame for matching AX, even on secondary screens.
+// No window titles or image data are needed.
+static CGWindowID CPVisibleWindow(NSRunningApplication *app, CGRect *frame) {
+    if (!app || app.terminated || app.hidden) return kCGNullWindowID;
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    if (!screens.count) return kCGNullWindowID;
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *row in windows) {
+        if ([row[(__bridge NSString *)kCGWindowOwnerPID] intValue] != app.processIdentifier ||
+            [row[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+        NSDictionary *bounds = row[(__bridge NSString *)kCGWindowBounds];
+        CGRect rect;
+        if (!bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect) ||
+            rect.size.width < 400 || rect.size.height < 280) continue;
+        NSRect appKit = NSMakeRect(rect.origin.x, NSMaxY(screens.firstObject.frame) - CGRectGetMaxY(rect),
+                                   rect.size.width, rect.size.height);
+        for (NSScreen *screen in screens) {
+            if (!NSIntersectsRect(screen.frame, appKit)) continue;
+            *frame = rect;
+            return [row[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+        }
+    }
+    return kCGNullWindowID;
+}
+
+#pragma mark - Read-only AX geometry
+
+typedef NS_ENUM(uint8_t, CPVisibility) {
+    CPUnknown = 0, CPHidden, CPMeasured
+};
+
+typedef struct {
+    CPVisibility kind;
+    CGFloat width, top, bottom;
+} CPMeasurement;
+
+static BOOL CPElement(id object) {
+    return object && CFGetTypeID((__bridge CFTypeRef)object) == AXUIElementGetTypeID();
+}
+
+static id CPAttribute(id node, CFStringRef name) {
+    if (!CPElement(node)) return nil;
+    AXUIElementRef element = (__bridge AXUIElementRef)node;
+    AXUIElementSetMessagingTimeout(element, 0.12f);
+    CFTypeRef result = NULL;
+    if (AXUIElementCopyAttributeValue(element, name, &result) != kAXErrorSuccess) return nil;
+    return CFBridgingRelease(result);
+}
+
+static BOOL CPReadValue(id object, AXValueType type, void *value) {
+    return object && CFGetTypeID((__bridge CFTypeRef)object) == AXValueGetTypeID() &&
+           AXValueGetValue((__bridge AXValueRef)object, type, value);
+}
+
+static BOOL CPBounds(id node, CGRect *out) {
+    CGRect box;
+    if (!CPReadValue(CPAttribute(node, CFSTR("AXFrame")), kAXValueCGRectType, &box)) {
+        if (!CPReadValue(CPAttribute(node, kAXPositionAttribute), kAXValueCGPointType, &box.origin) ||
+            !CPReadValue(CPAttribute(node, kAXSizeAttribute), kAXValueCGSizeType, &box.size)) return NO;
+    }
+    if (CGRectIsEmpty(box) || !isfinite(box.origin.x) || !isfinite(box.origin.y) ||
+        !isfinite(box.size.width) || !isfinite(box.size.height)) return NO;
+    *out = box;
+    return YES;
+}
+
+static BOOL CPMatches(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) <= 1 && fabs(a.origin.y - b.origin.y) <= 1 &&
+           fabs(a.size.width - b.size.width) <= 1 && fabs(a.size.height - b.size.height) <= 1;
+}
+
+static BOOL CPSidebarRect(CGRect area, CGRect frame) {
+    return fabs(area.origin.x - frame.origin.x) <= 1 && area.size.width >= 150 &&
+           area.size.height > 80 && area.size.width < frame.size.width &&
+           CGRectGetMaxX(area) <= CGRectGetMaxX(frame) && area.origin.y > frame.origin.y &&
+           CGRectGetMaxY(area) <= CGRectGetMaxY(frame);
+}
+
+typedef struct {
+    CGRect frame;
+    unsigned remaining;
+    NSTimeInterval deadline;
+    BOOL mainAtLeft;
+} CPSearch;
+
+// Electron exposes the scrollable navigation viewport as a group on some
+// releases. Never read control values, titles or chat text.
+static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *search) {
+    if (depth >= 28 || !search->remaining || CPNow() > search->deadline) return nil;
+    search->remaining--;
+    CGRect area;
+    if (!CPBounds(node, &area) || area.size.height <= 80 || area.size.width < 150 ||
+        fabs(area.origin.x - search->frame.origin.x) >= 12) return nil;
+    id subrole = CPAttribute(node, kAXSubroleAttribute);
+    if ([subrole isEqual:@"AXLandmarkMain"]) {
+        search->mainAtLeft = YES;
+        return nil;
+    }
+    if ([subrole isEqual:@"AXLandmarkBanner"] || [subrole isEqual:@"AXEmptyGroup"]) return nil;
+    navigation = navigation || [subrole isEqual:@"AXLandmarkNavigation"];
+    if (CPSidebarRect(area, search->frame)) {
+        BOOL sidebar = navigation, scrollable = NO;
+        id classes = CPAttribute(node, CFSTR("AXDOMClassList"));
+        if ([classes isKindOfClass:NSArray.class]) {
+            for (NSString *item in classes) {
+                if (![item isKindOfClass:NSString.class]) continue;
+                sidebar |= [item containsString:@"--sidebar-footer-height"];
+                scrollable |= [item isEqual:@"overflow-y-auto"] || [item isEqual:@"overflow-y-scroll"];
+            }
+        }
+        if (sidebar && (scrollable || [CPAttribute(node, kAXRoleAttribute) isEqual:@"AXScrollArea"])) {
+            return node;
+        }
+    }
+    id children = CPAttribute(node, kAXChildrenAttribute);
+    if (![children isKindOfClass:NSArray.class]) return nil;
+    unsigned count = 0;
+    for (id child in children) {
+        if (++count > 16 || !search->remaining || CPNow() > search->deadline) break;
+        id found = CPFindSidebar(child, depth + 1, navigation, search);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// This cache is accessed only by the single in-flight worker.
+@interface CPSidebarReader : NSObject
+- (CPMeasurement)readPID:(pid_t)pid window:(CGWindowID)windowID frame:(CGRect)frame;
+@end
+
+@implementation CPSidebarReader {
+    pid_t _pid;
+    CGWindowID _windowID;
+    id _window;
+    id _scroll;
+    NSTimeInterval _expiration;
+}
+
+- (CPMeasurement)readPID:(pid_t)pid window:(CGWindowID)windowID frame:(CGRect)target {
+    CPMeasurement unknown = {0};
+    CGRect frame, area;
+    BOOL cached = pid == _pid && windowID == _windowID && CPNow() < _expiration &&
+                  CPBounds(_window, &frame) && CPMatches(frame, target) &&
+                  CPBounds(_scroll, &area) && CPSidebarRect(area, frame);
+    if (!cached) {
+        _window = nil;
+        _scroll = nil;
+        id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+        id windows = CPAttribute(app, kAXWindowsAttribute);
+        if (![windows isKindOfClass:NSArray.class]) return unknown;
+        for (id window in windows) {
+            if (!CPBounds(window, &frame) || !CPMatches(frame, target)) continue;
+            CPSearch search = {frame, 80, CPNow() + 0.45, NO};
+            id scroll = CPFindSidebar(window, 0, NO, &search);
+            if (!scroll || !CPBounds(scroll, &area) || !CPSidebarRect(area, frame)) {
+                if (search.mainAtLeft) unknown.kind = CPHidden;
+                return unknown;
+            }
+            _pid = pid;
+            _windowID = windowID;
+            _window = window;
+            _scroll = scroll;
+            _expiration = CPNow() + 4;
+            break;
+        }
+        if (!_scroll) return unknown;
+    }
+    return (CPMeasurement){CPMeasured, area.size.width, area.origin.y - frame.origin.y,
+                           CGRectGetMaxY(frame) - CGRectGetMaxY(area)};
+}
+@end
+
+#pragma mark - Main-thread panel and menu
+
+@interface CPPaneBridge : NSObject
+- (instancetype)initWithView:(NSView *)view;
+- (BOOL)sample:(CPReading *)reading;
+- (void)place:(CPRect)rect;
+- (void)hide;
+- (BOOL)open:(NSString *)link;
+- (uint8_t)takeAction;
+- (void)invalidate;
+@end
+
+@implementation CPPaneBridge {
+    __weak NSView *_view;
+    __weak NSWindow *_configured;
+    NSStatusItem *_status;
+    NSMenuItem *_toggle;
+    NSMenu *_previousMenu;
+    NSMenu *_commandMenu;
+    NSRunningApplication *_host;
+    NSTimeInterval _nextLookup;
+    CGWindowID _windowID;
+    CPSidebarReader *_reader;
+    CPMeasurement _measurement;
+    BOOL _pending, _trusted;
+    NSTimeInterval _nextRead, _nextTrust;
+    uint8_t _action;
+}
+
+- (instancetype)initWithView:(NSView *)view {
+    if (!(self = [super init])) return nil;
+    _view = view;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    _status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    _status.button.image = [NSImage imageWithSystemSymbolName:@"sidebar.left"
+                                      accessibilityDescription:@"Codex Panes"];
+    _status.button.toolTip = @"Codex Panes";
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Codex Panes"];
+    menu.autoenablesItems = NO;
+    NSMenuItem *show = [menu addItemWithTitle:@"显示分栏" action:@selector(choose:) keyEquivalent:@""];
+    show.target = self;
+    show.tag = 1;
+    _toggle = [menu addItemWithTitle:@"展开或收起分栏" action:@selector(choose:) keyEquivalent:@"m"];
+    _toggle.target = self;
+    _toggle.tag = 2;
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *quit = [menu addItemWithTitle:@"退出 Codex Panes" action:@selector(choose:) keyEquivalent:@"q"];
+    quit.target = self;
+    quit.tag = 3;
+    _status.menu = menu;
+    return self;
+}
+
+// The menu bar item handles shortcuts while its menu is tracking. Also route
+// Cmd+M and Cmd+Q to the same actions when the Slint window has focus. No
+// keyboard monitor is installed. Leave text editing shortcuts to Slint.
+- (void)installShortcuts {
+    if (_commandMenu && NSApp.mainMenu == _commandMenu) return;
+    _previousMenu = NSApp.mainMenu;
+    _commandMenu = [[NSMenu alloc] initWithTitle:@"Codex Panes"];
+    NSMenuItem *root = [NSMenuItem new];
+    [_commandMenu addItem:root];
+    root.submenu = [_status.menu copy];
+    for (NSMenuItem *item in root.submenu.itemArray) {
+        if (![item isSeparatorItem]) item.target = self;
+    }
+    NSApp.mainMenu = _commandMenu;
+}
+
+- (void)choose:(NSMenuItem *)item {
+    if (_action != 3) _action = (uint8_t)item.tag;
+    _nextLookup = 0;
+    _nextRead = 0;
+}
+
+- (uint8_t)takeAction {
+    uint8_t result = _action;
+    _action = 0;
+    return result;
+}
+
+- (void)invalidate {
+    if (_commandMenu && NSApp.mainMenu == _commandMenu) NSApp.mainMenu = _previousMenu;
+    if (_status) {
+        _status.menu = nil;
+        [NSStatusBar.systemStatusBar removeStatusItem:_status];
+        _status = nil;
+    }
+    _view = nil;
+}
+
+- (void)readSidebar:(CGRect)target {
+    NSTimeInterval now = CPNow();
+    if (now >= _nextTrust) {
+        _trusted = AXIsProcessTrusted();
+        _nextTrust = now + (_trusted ? 1 : 2);
+        if (!_trusted) {
+            _measurement = (CPMeasurement){0};
+            _reader = nil;
+        }
+    }
+    if (!_trusted || _pending || now < _nextRead) return;
+    if (!_reader) _reader = [CPSidebarReader new];
+    CPSidebarReader *reader = _reader;
+    pid_t pid = _host.processIdentifier;
+    CGWindowID windowID = _windowID;
+    _pending = YES;
+    __weak CPPaneBridge *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            CPMeasurement result = [reader readPID:pid window:windowID frame:target];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                CPPaneBridge *owner = weakSelf;
+                if (!owner) return;
+                owner->_pending = NO;
+                if (owner->_reader != reader || owner->_windowID != windowID ||
+                    owner->_host.processIdentifier != pid) return;
+                owner->_measurement = result;
+                owner->_nextRead = CPNow() + (result.kind == CPMeasured ? 0.08 : 0.5);
+            });
+        }
+    });
+}
+
+- (BOOL)sample:(CPReading *)reading {
+    if (!_view || NSApp.hidden) return NO;
+    [self installShortcuts];
+    if (NSApp.activationPolicy == NSApplicationActivationPolicyRegular) {
+        // winit can finish configuring the application after creating the view.
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    }
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    pid_t ownPID = NSProcessInfo.processInfo.processIdentifier;
+    BOOL otherClient = front.processIdentifier != ownPID &&
+        front.processIdentifier != _host.processIdentifier &&
+        [front.bundleIdentifier.lowercaseString hasPrefix:@"com.openai."];
+    NSTimeInterval now = CPNow();
+    if ((!_host || _host.terminated || otherClient) && now >= _nextLookup) {
+        _host = CPFindClient();
+        _nextLookup = now + 1;
+        _windowID = kCGNullWindowID;
+    }
+    if (!_host || _host.terminated ||
+        (front.processIdentifier != ownPID && front.processIdentifier != _host.processIdentifier)) return NO;
+
+    CGRect frame;
+    CGWindowID windowID = CPVisibleWindow(_host, &frame);
+    if (windowID == kCGNullWindowID) return NO;
+    if (windowID != _windowID) {
+        _measurement = (CPMeasurement){0};
+        _reader = nil;
+        _nextRead = 0;
+        _windowID = windowID;
+    }
+    [self readSidebar:frame];
+    if (_measurement.kind == CPHidden) return NO;
+
+    *reading = (CPReading){0};
+    reading->frame = CPPoints(frame);
+    reading->titlebar = [NSWindow frameRectForContentRect:NSZeroRect
+                                               styleMask:NSWindowStyleMaskTitled].size.height;
+    reading->access = _trusted;
+    if (_measurement.kind == CPMeasured) {
+        // Preserve the sampled margins when a window moves between AX reads.
+        CGRect area = CGRectMake(frame.origin.x, frame.origin.y + _measurement.top,
+                                 _measurement.width, frame.size.height - _measurement.top - _measurement.bottom);
+        if (area.size.height > 0 && CPSidebarRect(area, frame)) {
+            reading->sidebar = CPPoints(area);
+            reading->measured = 1;
+        }
+    }
+    return YES;
+}
+
+- (void)place:(CPRect)rect {
+    NSWindow *window = _view.window;
+    NSScreen *primary = NSScreen.screens.firstObject;
+    if (!window || !primary || !rect.width || !rect.height) return;
+    if (_configured != window) {
+        window.styleMask = NSWindowStyleMaskBorderless;
+        window.restorable = NO;
+        window.movable = NO;
+        window.opaque = NO;
+        window.backgroundColor = NSColor.clearColor;
+        window.hasShadow = NO;
+        window.hidesOnDeactivate = NO;
+        window.level = NSFloatingWindowLevel;
+        window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                    NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                    NSWindowCollectionBehaviorIgnoresCycle;
+        _configured = window;
+    }
+    // Only AppKit uses a bottom-left origin. All other bridge geometry is
+    // top-left, relative to the primary display, with signed secondary offsets.
+    NSRect target = NSMakeRect(rect.x, NSMaxY(primary.frame) - rect.y - rect.height,
+                               rect.width, rect.height);
+    if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES animate:NO];
+    if (!window.visible) [window orderFront:nil];
+    NSString *label = rect.width < 100 ? @"展开分栏" : @"收起分栏";
+    if (![_toggle.title isEqualToString:label]) _toggle.title = label;
+}
+
+- (void)hide {
+    NSWindow *window = _view.window;
+    if (window.visible) [window orderOut:nil];
+}
+
+- (BOOL)open:(NSString *)link {
+    if (!link) return NO;
+    NSURLComponents *parts = [NSURLComponents componentsWithString:link];
+    if (![parts.scheme isEqualToString:@"codex"] || ![parts.host isEqualToString:@"threads"] ||
+        parts.port || parts.user || parts.password || parts.fragment) return NO;
+    if ([parts.path isEqualToString:@"/new"]) {
+        if (parts.query != nil) {
+            NSURLQueryItem *item = parts.queryItems.firstObject;
+            if (parts.queryItems.count != 1 || ![item.name isEqualToString:@"path"] ||
+                ![item.value hasPrefix:@"/"]) return NO;
+            BOOL directory = NO;
+            if (![NSFileManager.defaultManager fileExistsAtPath:item.value isDirectory:&directory] ||
+                !directory) return NO;
+        }
+    } else {
+        if (parts.path.length != 37 || ![parts.path hasPrefix:@"/"] || parts.query) return NO;
+        NSString *identifier = [parts.path substringFromIndex:1];
+        if (![[NSUUID alloc] initWithUUIDString:identifier]) return NO;
+    }
+    NSURL *url = parts.URL;
+    NSArray<NSURL *> *clients = CPClients();
+    NSURL *running = _host.bundleURL.URLByResolvingSymlinksInPath;
+    NSURL *application = running && [clients containsObject:running] ? running : clients.firstObject;
+    if (!url || !application) return NO;
+    [NSWorkspace.sharedWorkspace openURLs:@[url] withApplicationAtURL:application
+                              configuration:[NSWorkspaceOpenConfiguration configuration]
+                          completionHandler:nil];
+    return YES;
+}
+@end
+
+#pragma mark - Rust ABI
+
+void *cp_macos_new(void *view) {
+    @autoreleasepool {
+        if (!view || !NSThread.isMainThread) return NULL;
+        CPPaneBridge *owner = [[CPPaneBridge alloc] initWithView:(__bridge NSView *)view];
+        return (__bridge_retained void *)owner;
+    }
+}
+
+void cp_macos_drop(void *context) {
+    @autoreleasepool {
+        CPPaneBridge *owner = (__bridge_transfer CPPaneBridge *)context;
+        [owner invalidate];
+    }
+}
+
+uint8_t cp_macos_sample(void *context, CPReading *out) {
+    @autoreleasepool { return [(__bridge CPPaneBridge *)context sample:out]; }
+}
+
+void cp_macos_place(void *context, CPRect rect) {
+    @autoreleasepool { [(__bridge CPPaneBridge *)context place:rect]; }
+}
+
+void cp_macos_hide(void *context) {
+    @autoreleasepool { [(__bridge CPPaneBridge *)context hide]; }
+}
+
+uint8_t cp_macos_open(void *context, const char *url) {
+    @autoreleasepool {
+        return [(__bridge CPPaneBridge *)context open:[NSString stringWithUTF8String:url]];
+    }
+}
+
+void cp_macos_request_access(void) {
+    @autoreleasepool {
+        // Called only from the explicit permission button. Sampling never prompts.
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
+}
+
+uint8_t cp_macos_system_dark(void) {
+    @autoreleasepool {
+        NSAppearanceName name = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
+                                 @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [name isEqualToString:NSAppearanceNameDarkAqua];
+    }
+}
+
+uint8_t cp_macos_action(void *context) {
+    @autoreleasepool { return [(__bridge CPPaneBridge *)context takeAction]; }
+}
+
+#pragma mark - Legacy preference import
+
+static NSDictionary *CPSectionValues(id source, BOOL flags) {
+    if (![source isKindOfClass:NSDictionary.class]) return @{};
+    NSArray *palette = @[@"gray", @"blue", @"red", @"yellow", @"green", @"pink", @"purple",
+                         @"cyan", @"orange"];
+    NSMutableDictionary *values = [NSMutableDictionary dictionary];
+    for (NSString *key in source) {
+        if (![key isKindOfClass:NSString.class] || !key.length) continue;
+        id value = [source objectForKey:key];
+        if (flags && [value isKindOfClass:NSNumber.class]) {
+            values[key] = [NSNumber numberWithBool:[value boolValue]];
+        } else if (!flags && [value isKindOfClass:NSString.class] && [palette containsObject:value]) {
+            values[key] = value;
+        }
+    }
+    return values;
+}
+
+char *cp_macos_old_preferences(void) {
+    @autoreleasepool {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        id split = [defaults objectForKey:@"panes.splitRatio"];
+        id oldest = [defaults objectForKey:@"panes.oldestFirst"];
+        id collapse = [defaults objectForKey:@"panes.collapseOnOpen"];
+        id folds = [defaults objectForKey:@"panes.folds"];
+        id colors = [defaults objectForKey:@"panes.colors"];
+        id automatic = [defaults objectForKey:@"panes.autoColors"];
+        if (!split && !oldest && !collapse && !folds && !colors && !automatic) return NULL;
+
+        double ratio = [split isKindOfClass:NSNumber.class] ? [split doubleValue] : 0;
+        NSDictionary *settings = @{
+            @"SplitRatio": @(isfinite(ratio) && ratio > 0 && ratio < 1 ? ratio : 0),
+            @"OldFirst": [NSNumber numberWithBool:([oldest isKindOfClass:NSNumber.class] && [oldest boolValue])],
+            @"FoldOnChat": [NSNumber numberWithBool:([collapse isKindOfClass:NSNumber.class] && [collapse boolValue])],
+            @"SectionFolds": CPSectionValues(folds, YES),
+            @"SectionColors": CPSectionValues(colors, NO),
+            @"AutoColors": CPSectionValues(automatic, NO)
+        };
+        NSData *data = [NSJSONSerialization dataWithJSONObject:settings options:0 error:NULL];
+        if (!data) return NULL;
+        char *result = malloc(data.length + 1);
+        if (!result) return NULL;
+        memcpy(result, data.bytes, data.length);
+        result[data.length] = 0;
+        return result;
+    }
+}
+
+void cp_macos_free_preferences(char *data) {
+    free(data);
+}

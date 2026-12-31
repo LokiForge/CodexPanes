@@ -1,0 +1,385 @@
+//! Offline smoke check for the production Slint panel. All pixels go to memory.
+use crate::{
+    appearance::Theme,
+    catalog::{Catalog, Chat, Project},
+    model::State,
+    preferences::Preferences,
+    Controller, Panel,
+};
+use chrono::{Local, TimeZone};
+use slint::platform::{
+    self,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+};
+use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
+use std::{cell::RefCell, error::Error, fs, io::BufWriter, path::Path, rc::Rc, time::Duration};
+
+type Check = Result<(), Box<dyn Error>>;
+
+struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    // No wall-clock animation or blinking caret in snapshots.
+    fn duration_since_start(&self) -> Duration {
+        Duration::from_millis(100)
+    }
+
+    fn cursor_flash_cycle(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+fn require(ok: bool, message: &'static str) -> Check {
+    if !ok {
+        return Err(message.into());
+    }
+    Ok(())
+}
+
+fn sample() -> Result<State, Box<dyn Error>> {
+    let mut state = State::new(Preferences::default(), Theme::default().palette(true));
+    // Use a local wall time so date groups and clock labels match in all time zones.
+    let anchor = Local
+        .with_ymd_and_hms(2026, 5, 20, 17, 42, 0)
+        .earliest()
+        .ok_or("unavailable fixture date")?;
+    state.today = anchor.date_naive();
+    state.refresh_time = "更新于 17:42:00".into();
+    let names = [
+        "星图客户端",
+        "设计系统",
+        "活动页面",
+        "工作台",
+        "文档中心",
+        "数据看板",
+        "任务队列",
+        "消息服务",
+        "支付沙箱",
+        "工具箱",
+        "实验室",
+    ];
+    let projects: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, &name)| {
+            let (section_id, section_name) = match i {
+                0..=1 => ("pinned", "已置顶"),
+                2..=5 => ("custom:studio", "产品研发"),
+                _ => ("projects", "项目"),
+            };
+            Project {
+                id: format!("/sample/project-{}", i + 1),
+                name: name.into(),
+                section_id: section_id.into(),
+                section_name: section_name.into(),
+                collapsed: false,
+            }
+        })
+        .collect();
+    let titles = [
+        "补齐离线状态下的首页提示",
+        "统一深色模式的按钮配色",
+        "优化邀请页的移动端布局",
+        "修复登录后出现的空白页",
+        "整理快速上手示例",
+        "补全图表的日期筛选",
+        "检查重试间隔与超时策略",
+        "调整邮件模板行距",
+        "测试订单退款流程",
+        "给打包脚本添加校验",
+        "对比本地搜索性能",
+        "验证登录页的键盘导航",
+        "检查输入框尺寸和焦点样式",
+        "配置海报图片的自动裁切",
+        "保留任务列表滚动位置",
+        "同步安装指南与版本号",
+        "导出多选报表为 CSV",
+        "缩短批处理日志保留时间",
+        "合并重复的登录提醒",
+        "核对跨时区结算日期",
+        "生成统一测试目录",
+        "测量长标题的渲染开销",
+        "修复地图缩放手势冲突",
+        "设计轻量图标集",
+    ];
+    let chats = titles
+        .iter()
+        .enumerate()
+        .map(|(i, &title)| Chat {
+            id: format!("00000000-0000-4000-8000-{:012}", i + 1),
+            title: title.into(),
+            project_id: projects[i % projects.len()].id.clone(),
+            updated_at: anchor.timestamp() - ((i / 6) * 86400 + (i % 6) * 5100) as i64,
+        })
+        .collect();
+    state.apply_catalog(Catalog {
+        projects,
+        chats,
+        account_required: false,
+    });
+    Ok(state)
+}
+
+fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    platform::update_timers_and_animations();
+    let size = window.size();
+    let mut frame = SharedPixelBuffer::<Rgb8Pixel>::new(size.width, size.height);
+    for _ in 0..2 {
+        window.request_redraw();
+        window.draw_if_needed(|r| {
+            r.render(frame.make_mut_slice(), size.width as usize);
+        });
+    }
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    window.dispatch_event(WindowEvent::PointerExited);
+    platform::update_timers_and_animations();
+}
+
+fn preview(window: &MinimalSoftwareWindow, output: &Path, name: &str) -> Check {
+    let size = window.size();
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(size.width, size.height);
+    // Flush bindings after model changes and allow ListView to measure visible rows.
+    for _ in 0..3 {
+        platform::update_timers_and_animations();
+        window.request_redraw();
+        let drew = window.draw_if_needed(|renderer| {
+            renderer.render(buffer.make_mut_slice(), size.width as usize);
+        });
+        require(drew, "Slint did not render the preview")?;
+    }
+    let pixels = buffer.as_bytes();
+    let file = BufWriter::new(fs::File::create(output.join(name))?);
+    let mut encoder = png::Encoder::new(file, size.width, size.height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixels)?;
+    writer.finish()?;
+    let visible_ink = pixels
+        .chunks_exact(3)
+        .filter(|c| c[0] > 145 && c[1] > 145 && c[2] > 145)
+        .count();
+    require(visible_ink > 20, "empty preview or missing foreground")?;
+    if name == "compact.png" {
+        let blue = pixels
+            .chunks_exact(3)
+            .filter(|c| c[2] > 200 && c[0] < 100)
+            .count();
+        require(
+            blue * 2 > (size.width * size.height) as usize,
+            "collapsed tab background",
+        )?;
+    }
+    Ok(())
+}
+
+fn exercise(output: &Path) -> Check {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(Offscreen(window.clone())))?;
+    let ui = Panel::new()?;
+    let state = sample()?;
+    state.draw(&ui);
+    let app = Rc::new(RefCell::new(Controller::demo(state)));
+    crate::bind(&ui, app.clone());
+    ui.set_layout_status("已同步 ChatGPT 侧栏滚动区".into());
+    let resize = |width: u32, height: u32| {
+        app.borrow_mut().size(&ui, f64::from(width));
+        window.set_size(PhysicalSize::new(width, height));
+        platform::update_timers_and_animations();
+    };
+    let action = |kind: &str, id: &str| ui.invoke_action(kind.into(), id.into());
+    resize(480, 716);
+    ui.show()?;
+    require(!ui.get_narrow() && ui.get_left() > 0.0, "expanded columns")?;
+    require(
+        ui.get_total() == 24 && ui.get_sessions().row_count() == 24,
+        "chat count",
+    )?;
+    let folders = ui.get_folders();
+    require(
+        folders.row_count() == 14 && folders.iter().filter(|p| p.section).count() == 3,
+        "11 projects and three sections",
+    )?;
+    let studio = folders.row_data(3).ok_or("missing section")?;
+    let project = folders.row_data(4).ok_or("missing project")?;
+    require(
+        studio.count == "4" && project.count == "2",
+        "section and project counts",
+    )?;
+    let first = ui.get_sessions().row_data(0).ok_or("missing chat")?;
+    let third = ui.get_sessions().row_data(2).ok_or("missing marker")?;
+    require(
+        first.day == "今天" && first.clock == "17:42" && first.project == "星图客户端",
+        "chat date, time or project",
+    )?;
+    require(
+        ui.get_sessions()
+            .row_data(6)
+            .is_some_and(|row| row.day == "昨天"),
+        "day grouping",
+    )?;
+    action("chat", &first.key);
+    require(ui.get_active_id() == first.key, "chat selection")?;
+    preview(&window, output, "expanded.png")?;
+
+    // Exercise real Slint hit targets, not only the model callbacks.
+    click(&window, 76., 62.);
+    require(
+        ui.get_sessions().row_count() == 3,
+        "actual project row click",
+    )?;
+    click(&window, 218., 26.);
+    require(
+        ui.get_sessions().row_count() == 24,
+        "actual All button click",
+    )?;
+    click(&window, 78., 133.);
+    require(ui.get_sessions().row_count() == 8, "actual section click")?;
+    preview(&window, output, "selected.png")?;
+    click(&window, 19., 133.);
+    preview(&window, output, "folded.png")?;
+    require(ui.get_folders().row_count() == 10, "actual folding click")?;
+    click(&window, 19., 133.);
+    require(ui.get_folders().row_count() == 14, "actual unfolding click")?;
+    click(&window, 218., 26.);
+    click(&window, 383., 26.);
+    require(ui.get_searching(), "actual search icon click")?;
+    ui.invoke_back();
+    click(&window, 418., 26.);
+    require(ui.get_settings(), "actual preferences click")?;
+    ui.invoke_back();
+    click(&window, 458., 26.);
+    require(app.borrow().user_fold, "actual minimize click")?;
+    action("expand", "");
+    let left = ui.get_left();
+    ui.invoke_resize_pane(208.0);
+    require(ui.get_left() == 208.0, "splitter resize")?;
+    ui.invoke_resize_pane(0.0);
+    require(ui.get_left() == left, "splitter reset")?;
+    action("group", &studio.key);
+    require(ui.get_sessions().row_count() == 8, "group filter")?;
+    action("project", &project.key);
+    require(ui.get_sessions().row_count() == 2, "project filter")?;
+    action("fold", &studio.key);
+    require(
+        ui.get_folders().row_count() == 10 && ui.get_sessions().row_count() == 2,
+        "independent project folding",
+    )?;
+    action("fold", &studio.key);
+    action("all", "");
+    require(
+        ui.get_folders().row_count() == 14 && ui.get_sessions().row_count() == 24,
+        "restore all",
+    )?;
+
+    action("palette", &studio.key);
+    require(
+        ui.get_picker_name() == studio.label && ui.get_swatches().row_count() == 9,
+        "color picker",
+    )?;
+    preview(&window, output, "palette.png")?;
+    action("color", "purple");
+    require(
+        ui.get_folders()
+            .row_data(3)
+            .is_some_and(|p| p.accent != studio.accent)
+            && ui
+                .get_sessions()
+                .row_data(2)
+                .is_some_and(|c| c.marker != third.marker),
+        "coordinated section colors",
+    )?;
+    action("palette", &studio.key);
+    action("color", "");
+    require(
+        ui.get_folders()
+            .row_data(3)
+            .is_some_and(|p| p.accent == studio.accent),
+        "restore automatic color",
+    )?;
+
+    ui.invoke_search();
+    ui.set_query("登录".into());
+    action("search", "登录");
+    require(
+        ui.get_searching() && ui.get_sessions().row_count() == 3,
+        "title search",
+    )?;
+    preview(&window, output, "search.png")?;
+    ui.set_query("数据看板".into());
+    action("search", "数据看板");
+    require(ui.get_sessions().row_count() == 2, "project search")?;
+    ui.invoke_back();
+    require(
+        !ui.get_searching() && ui.get_query().is_empty() && ui.get_sessions().row_count() == 24,
+        "close and clear search",
+    )?;
+
+    ui.set_settings(true);
+    preview(&window, output, "settings.png")?;
+    action("sort", "");
+    require(
+        ui.get_oldest()
+            && ui
+                .get_sessions()
+                .row_data(23)
+                .is_some_and(|c| c.key == first.key),
+        "reverse activity order",
+    )?;
+    action("sort", "");
+    action("auto-fold", "");
+    require(ui.get_auto_fold(), "automatic collapse setting")?;
+    action("auto-fold", "");
+    ui.invoke_back();
+
+    resize(296, 620);
+    require(
+        ui.get_narrow() && !ui.get_showing_projects(),
+        "single-column layout",
+    )?;
+    preview(&window, output, "narrow.png")?;
+    click(&window, 19.0, 26.0);
+    require(ui.get_showing_projects(), "show projects in narrow layout")?;
+    preview(&window, output, "narrow-projects.png")?;
+    ui.invoke_back();
+    require(!ui.get_showing_projects(), "return to sessions")?;
+
+    action("collapse", "");
+    require(app.borrow().user_fold, "collapse callback")?;
+    ui.set_compact(true);
+    window.set_size(PhysicalSize::new(38, 58));
+    preview(&window, output, "compact.png")?;
+    click(&window, 19.0, 29.0);
+    require(!app.borrow().user_fold, "expand tab click")?;
+    ui.hide()?;
+    Ok(())
+}
+
+pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(output)?;
+    let report = output.join("check.txt");
+    match exercise(output) {
+        Ok(()) => {
+            fs::write(report, concat!(
+                "PASS · Slint software renderer, synthetic data only\n",
+                "11 projects, 3 sections, 24 sessions, local clock and day labels\n",
+                "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
+                "Expanded 480x716, narrow 296x620, compact 38x58, nine PNG previews\n"
+            ))?;
+            Ok(())
+        }
+        Err(error) => {
+            fs::write(report, format!("FAIL · {error}\n"))?;
+            Err(error)
+        }
+    }
+}

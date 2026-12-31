@@ -1,0 +1,43 @@
+[package]
+name = "codex-panes"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "CodexPanes"
+path = "src/main.rs"
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "software-renderer-path", "raw-window-handle-06", "compat-1-2"] }
+raw-window-handle = "0.6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+uuid = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+percent-encoding = "2"
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Registry",
+    "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Security",
+    "Win32_UI_HiDpi", "Win32_System_SystemServices", "Win32_Storage_FileSystem"
+] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Accessibility"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+cc = "1"
+
+[profile.release]
+strip = true
+debug = false
+opt-level = 2
+
+[profile.dev]
+debug = 0

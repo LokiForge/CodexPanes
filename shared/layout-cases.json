@@ -1,0 +1,21 @@
+[
+  { "width": 440,  "scale": 1,    "ratio": 0,   "drag": 0,    "narrow": false, "projectWidth": 169 },
+  { "width": 327,  "scale": 1,    "ratio": 0,   "drag": 0,    "narrow": false, "projectWidth": 118 },
+  { "width": 326,  "scale": 1,    "ratio": 0,   "drag": 0,    "narrow": true,  "projectWidth": 0 },
+  { "width": 210,  "scale": 1,    "ratio": 0,   "drag": 0,    "narrow": true,  "projectWidth": 0 },
+  { "width": 1200, "scale": 1,    "ratio": 0,   "drag": 0,    "narrow": false, "projectWidth": 230 },
+  { "width": 440,  "scale": 1,    "ratio": 0.4, "drag": 0,    "narrow": false, "projectWidth": 176 },
+  { "width": 440,  "scale": 1,    "ratio": 0.1, "drag": 0,    "narrow": false, "projectWidth": 118 },
+  { "width": 440,  "scale": 1,    "ratio": 0.9, "drag": 0,    "narrow": false, "projectWidth": 231 },
+  { "width": 1200, "scale": 1,    "ratio": 0.7, "drag": 0,    "narrow": false, "projectWidth": 480 },
+  { "width": 440,  "scale": 1,    "ratio": 0.4, "drag": -6,   "narrow": false, "projectWidth": 170 },
+  { "width": 440,  "scale": 1,    "ratio": 0,   "drag": 16,   "narrow": false, "projectWidth": 185 },
+  { "width": 440,  "scale": 1,    "ratio": 0,   "drag": -100, "narrow": false, "projectWidth": 118 },
+  { "width": 440,  "scale": 1,    "ratio": 0.4, "drag": 100,  "narrow": false, "projectWidth": 231 },
+  { "width": 327,  "scale": 1.25, "ratio": 0,   "drag": 0,    "narrow": true,  "projectWidth": 0 },
+  { "width": 440,  "scale": 1.25, "ratio": 0,   "drag": 0,    "narrow": false, "projectWidth": 169 },
+  { "width": 320,  "scale": 0.8,  "ratio": 0,   "drag": 0,    "narrow": false, "projectWidth": 123 },
+  { "width": 800,  "scale": 1.5,  "ratio": 0.1, "drag": 0,    "narrow": false, "projectWidth": 177 },
+  { "width": 1200, "scale": 1.2,  "ratio": 0,   "drag": 0,    "narrow": false, "projectWidth": 276 },
+  { "width": 1200, "scale": 1.25, "ratio": 0.7, "drag": 0,    "narrow": false, "projectWidth": 600 }
+]

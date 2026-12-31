@@ -1,0 +1,120 @@
+import {Palette, Entry, Chat, Icon, Action} from "parts.slint";
+
+export component ProjectRow inherits Rectangle {
+    in property <Palette> p;
+    in property <Entry> item;
+    in property <bool> tight;
+    callback act(string, string);
+    callback choose-color(string,length);
+    private property <float> s: p.scale;
+    private property <length> indent: item.grouped ? (tight ? 18px : 24px) * s : 0px;
+    private property <color> title-color: item.selected ? (p.dark ? #121417 : #fff) : item.accent;
+    height: item.section ? (item.folded ? 43px : 38px) * s : max(35px * s, min(53px * s, title.preferred-height + 12px * s));
+    if root.item.section : section := Rectangle {
+        x: 7px; width: parent.width - 14px; height: 36px * root.s;
+        border-radius: 8px;
+        background: root.item.selected ? root.item.accent : (select-area.has-hover || collapse.has-hover) ? root.item.hover : root.item.band;
+        Icon {
+            x:(collapse.width - self.width)/2; y:(parent.height - self.height)/2;
+            width: 14px * root.s; height:self.width;
+            kind:root.item.folded?"next":"down"; ink:root.title-color;
+        }
+        Text {
+            x:collapse.width; width:parent.width - self.x - (root.tight ? 6px : 29px);
+            text:root.item.label; overflow:elide; vertical-alignment:center;
+            font-size:(root.tight?13px:14px) * root.s; font-weight:600; color:root.title-color;
+        }
+        if !root.tight: Text {
+            x:parent.width - 30px; width:21px; text:root.item.count; horizontal-alignment:right; vertical-alignment:center;
+            font-size:max(10px,12px*root.s); color:root.title-color;
+        }
+        collapse := TouchArea {
+            x:0px; width:(root.tight?22px:26px)*root.s; mouse-cursor:pointer;
+            accessible-role:button; accessible-label:(root.item.folded?"展开":"折叠")+root.item.label;
+            clicked=>{root.act("fold",root.item.key);}
+            pointer-event(e)=>{ if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.choose-color(root.item.key,self.absolute-position.y);} }
+        }
+        select-area := TouchArea {
+            x:collapse.width; width:parent.width - self.x; mouse-cursor:pointer;
+            accessible-role:button; accessible-label:root.item.label;
+            clicked=>{root.act("group",root.item.key);}
+            pointer-event(e)=>{ if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.choose-color(root.item.key,self.absolute-position.y);} }
+        }
+    }
+    project := Rectangle {
+        visible: !root.item.section;
+        if root.item.grouped: Rectangle { x:7px + 12px * root.s; width:2px; background:root.item.rail; }
+        body := Rectangle {
+            x: 7px + root.indent; width:max(0px,parent.width - self.x - 7px);
+            y:1px; height:parent.height - 2px; border-radius:8px;
+            background:root.item.selected?root.item.band:hot?root.p.hover:transparent;
+            property <bool> hot: click-area.has-hover || edit-area.has-hover;
+            if !root.item.grouped:Icon {x:6px; y:(parent.height - self.height)/2; width:16px; height:16px; kind:"bubble";ink:root.p.muted;}
+            title := Text {
+                x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - (root.tight && !body.hot ? 6px : 27px));
+                font-size:(root.tight?13px:14px)*root.s; font-weight:root.item.selected?600:400;
+                text:root.item.label; wrap:word-wrap; overflow:elide; vertical-alignment:center;
+                color:root.item.selected?root.p.ink:root.p.text;
+            }
+            if !root.tight && (!body.hot || root.item.key==""): Text {
+                x:parent.width - 28px; width:21px; horizontal-alignment:right; vertical-alignment:center;
+                font-size:max(10px,12px*root.s); text:root.item.count; color:root.p.muted;
+            }
+            click-area := TouchArea {
+                mouse-cursor:pointer; accessible-role:button; accessible-label:root.item.label;
+                clicked=>{root.act("project",root.item.key);}
+            }
+            edit-area := TouchArea {
+                enabled:root.item.key!=""; x:parent.width - self.width; width:26px; mouse-cursor:pointer;
+                accessible-role:button; accessible-label:"在"+root.item.label+"中新建会话";
+                if body.hot && root.item.key!="":Icon {
+                    x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+                    width:16px; height:16px; kind:"new"; ink:edit-area.has-hover?root.p.ink:root.p.sub;
+                }
+                clicked=>{root.act("new",root.item.key);}
+            }
+        }
+    }
+}
+
+export component ChatRow inherits Rectangle {
+    in property <Palette> p;
+    in property <Chat> item;
+    in property <bool> selected;
+    callback open();
+    property <float> s:p.scale;
+    property <length> day-height:item.day==""?0px:29px*s;
+    height:day-height + 68px*s;
+    if root.item.day!="":Text {
+        x:18px; y:0; height:root.day-height; width:parent.width - 26px; vertical-alignment:center;
+        text:root.item.day; color:root.p.muted; font-size:max(10px,12px*root.s);
+    }
+    Rectangle {
+        x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
+        border-radius:8px; background:root.selected?root.p.selected:touch.has-hover?root.p.hover:transparent;
+        Text {
+            x:12px; y:10px*root.s; height:21px*root.s; width:parent.width - 24px;
+            vertical-alignment:center; overflow:elide; text:root.item.title; color:root.selected?root.p.ink:root.p.text;
+            font-size:14px*root.s; font-weight:root.selected?600:400;
+        }
+        Icon {
+            x:12px; y:root.s * 39px; width:14px*root.s; height:self.width;
+            kind:"folder"; ink:root.item.marker;
+        }
+        Text {
+            x:12px + 20px*root.s; y:36px*root.s; height:20px*root.s; width:max(0px,clock.x - self.x - 6px);
+            text:root.item.project; font-size:max(10px,12px*root.s); vertical-alignment:center;
+            color:root.p.muted; overflow:elide;
+        }
+        clock := Text {
+            width:43px*root.s; x:parent.width - self.width - 12px; y:36px*root.s; height:20px*root.s;
+            font-size:max(10px,12px*root.s); text:root.item.clock; horizontal-alignment:right; vertical-alignment:center;
+            color:root.p.muted;
+        }
+        touch := TouchArea {
+            mouse-cursor:pointer; accessible-role:button;
+            accessible-label:root.item.title+" "+root.item.project+" "+root.item.clock;
+            clicked=>{root.open();}
+        }
+    }
+}

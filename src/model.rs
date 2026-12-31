@@ -1,0 +1,350 @@
+use crate::{
+    appearance::{blend, Palette as ThemeColors, SWATCHES},
+    catalog::{Catalog, Project},
+    preferences::Preferences,
+    Chat, Entry, Panel, Swatch,
+};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use slint::{Color, Model, ModelRc, VecModel};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+fn color(c: u32) -> Color {
+    Color::from_rgb_u8((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Section(String),
+    Project(String),
+}
+impl Filter {
+    fn accepts(&self, project: &Project) -> bool {
+        match self {
+            Self::All => true,
+            Self::Section(key) => key == &project.section_id,
+            Self::Project(id) => id == &project.id,
+        }
+    }
+}
+
+pub struct State {
+    pub prefs: Preferences,
+    pub catalog: Catalog,
+    pub filter: Filter,
+    pub palette: ThemeColors,
+    pub picker: String,
+    pub scale: f64,
+    pub today: NaiveDate,
+    pub refresh_time: String,
+}
+
+const AUTO: [&str; 8] = [
+    "blue", "orange", "purple", "pink", "green", "red", "yellow", "cyan",
+];
+impl State {
+    pub fn new(prefs: Preferences, palette: ThemeColors) -> Self {
+        Self {
+            prefs,
+            palette,
+            catalog: Catalog::default(),
+            filter: Filter::All,
+            picker: String::new(),
+            scale: 1.,
+            today: Local::now().date_naive(),
+            refresh_time: String::new(),
+        }
+    }
+    pub fn apply_catalog(&mut self, data: Catalog) {
+        if !data.projects.iter().any(|p| self.filter.accepts(p)) {
+            self.filter = Filter::All;
+        }
+        let mut used = HashSet::new();
+        for project in &data.projects {
+            let id = &project.section_id;
+            if !id.starts_with("custom:") {
+                continue;
+            }
+            let auto = &mut self.prefs.auto_colors;
+            if !auto.contains_key(id) {
+                let k = AUTO
+                    .iter()
+                    .copied()
+                    .find(|k| !used.contains(*k) && !auto.values().any(|c| c == k))
+                    .or_else(|| AUTO.iter().copied().find(|k| !used.contains(*k)))
+                    .unwrap_or(AUTO[auto.len() % AUTO.len()]);
+                auto.insert(id.clone(), k.into());
+            }
+            used.insert(
+                self.prefs
+                    .section_colors
+                    .get(id)
+                    .unwrap_or(&auto[id])
+                    .clone(),
+            );
+        }
+        self.catalog = data;
+    }
+    fn paint(&self, id: &str) -> (&'static str, u32) {
+        let key = self
+            .prefs
+            .section_colors
+            .get(id)
+            .or_else(|| self.prefs.auto_colors.get(id))
+            .map(String::as_str)
+            .unwrap_or(match id {
+                "projects" => "cyan",
+                "pinned" => "yellow",
+                _ => "gray",
+            });
+        let s = SWATCHES.iter().find(|s| s.0 == key).unwrap_or(&SWATCHES[0]);
+        (s.0, if self.palette.dark { s.2 } else { s.3 })
+    }
+    fn folded(&self, p: &Project) -> bool {
+        !p.section_id.is_empty()
+            && self
+                .prefs
+                .section_folds
+                .get(&p.section_id)
+                .copied()
+                .unwrap_or(p.collapsed)
+    }
+    pub fn toggle_group(&mut self, key: &str) {
+        if let Some(p) = self.catalog.projects.iter().find(|p| p.section_id == key) {
+            self.prefs
+                .section_folds
+                .insert(key.to_owned(), !self.folded(p));
+        }
+    }
+    pub fn choose_color(&mut self, key: &str) {
+        if self.picker.is_empty() {
+            return;
+        }
+        if key.is_empty() {
+            self.prefs.section_colors.remove(&self.picker);
+        } else if SWATCHES.iter().any(|s| s.0 == key) {
+            self.prefs
+                .section_colors
+                .insert(self.picker.clone(), key.into());
+        }
+        self.picker.clear();
+    }
+    pub fn palette_to_ui(&self, ui: &Panel) {
+        let p = &self.palette;
+        ui.set_p(crate::Palette {
+            bg: color(p.bg),
+            ink: color(p.ink),
+            text: color(p.text),
+            sub: color(p.sub),
+            muted: color(p.muted),
+            field: color(p.field),
+            line: color(p.line),
+            hover: color(p.hover),
+            selected: color(p.selected),
+            soft: color(p.soft),
+            dark: p.dark,
+            scale: self.scale as f32,
+        });
+    }
+    pub fn show_picker(&self, ui: &Panel) {
+        let Some(project) = self
+            .catalog
+            .projects
+            .iter()
+            .find(|p| !self.picker.is_empty() && p.section_id == self.picker)
+        else {
+            ui.set_picker_name("".into());
+            return;
+        };
+        ui.set_picker_name(project.section_name.as_str().into());
+        let chosen = self.paint(&self.picker).0;
+        ui.set_swatches(model(
+            SWATCHES
+                .iter()
+                .map(|&(key, label, dark, light)| Swatch {
+                    key: key.into(),
+                    label: label.into(),
+                    ink: color(if self.palette.dark { dark } else { light }),
+                    chosen: chosen == key,
+                })
+                .collect(),
+        ));
+    }
+    pub fn projects(&self, ui: &Panel) {
+        let mut counts = HashMap::<&str, usize>::new();
+        for c in &self.catalog.chats {
+            *counts.entry(&c.project_id).or_default() += 1;
+        }
+        let mut groups = Vec::<(&str, Vec<&Project>)>::new();
+        let mut indices = HashMap::<&str, usize>::new();
+        for p in &self.catalog.projects {
+            let id = p.section_id.as_str();
+            let i = *indices.entry(id).or_insert_with(|| {
+                groups.push((id, Vec::new()));
+                groups.len() - 1
+            });
+            groups[i].1.push(p);
+        }
+        let mut list = vec![];
+        for (id, group) in groups {
+            let header = group[0];
+            let grouped = !id.is_empty();
+            let folded = self.folded(header);
+            let selected = matches!(&self.filter,Filter::Section(k) if k==id)
+                || (folded
+                    && matches!(&self.filter, Filter::Project(_))
+                    && group.iter().any(|p| self.filter.accepts(p)));
+            let accent = self.paint(id).1;
+            let tint = |a| color(blend(self.palette.bg, accent, a));
+            let base = Entry {
+                grouped,
+                selected,
+                folded,
+                accent: color(accent),
+                band: tint(if self.palette.dark { 0.15 } else { 0.105 }),
+                hover: tint(if self.palette.dark { 0.22 } else { 0.16 }),
+                rail: tint(if selected { 1.0 } else { 0.76 }),
+                ..Default::default()
+            };
+            if grouped {
+                list.push(Entry {
+                    key: id.into(),
+                    label: header.section_name.as_str().into(),
+                    section: true,
+                    count: group.len().to_string().into(),
+                    ..base.clone()
+                });
+            }
+            if !folded {
+                for p in group {
+                    let count = counts
+                        .get(p.id.as_str())
+                        .map(|n| n.to_string())
+                        .unwrap_or_default();
+                    list.push(Entry {
+                        key: p.id.as_str().into(),
+                        label: p.name.as_str().into(),
+                        count: count.into(),
+                        selected: matches!(&self.filter,Filter::Project(k) if k==&p.id),
+                        ..base.clone()
+                    });
+                }
+            }
+        }
+        ui.set_folders(model(list));
+        ui.set_total(self.catalog.chats.len() as i32);
+    }
+    pub fn conversations(&self, ui: &Panel) {
+        let keyword = ui.get_query().trim().to_lowercase();
+        let allowed: HashMap<_, _> = self
+            .catalog
+            .projects
+            .iter()
+            .filter(|p| self.filter.accepts(p))
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+        let mut visible = vec![];
+        let mut previous = None;
+        let mut push = |c: &crate::catalog::Chat| {
+            let Some(&p) = allowed.get(c.project_id.as_str()) else {
+                return;
+            };
+            if !keyword.is_empty()
+                && !c.title.to_lowercase().contains(&keyword)
+                && !p.name.to_lowercase().contains(&keyword)
+            {
+                return;
+            }
+            let Some(utc) = DateTime::from_timestamp(c.updated_at, 0) else {
+                return;
+            };
+            let time = utc.with_timezone(&Local);
+            let date = time.date_naive();
+            let day = if previous == Some(date) {
+                String::new()
+            } else if date == self.today {
+                "今天".into()
+            } else if Some(date) == self.today.pred_opt() {
+                "昨天".into()
+            } else if date.year() == self.today.year() {
+                date.format("%-m 月 %-d 日").to_string()
+            } else {
+                date.format("%Y 年 %-m 月 %-d 日").to_string()
+            };
+            previous = Some(date);
+            let accent = self.paint(&p.section_id).1;
+            visible.push(Chat {
+                key: c.id.as_str().into(),
+                title: c.title.replace(['\n', '\r'], " ").into(),
+                project: p.name.as_str().into(),
+                clock: time.format("%H:%M").to_string().into(),
+                day: day.into(),
+                marker: color(blend(
+                    self.palette.bg,
+                    accent,
+                    if self.palette.dark { 0.83 } else { 0.88 },
+                )),
+            });
+        };
+        if self.prefs.old_first {
+            self.catalog.chats.iter().rev().for_each(&mut push);
+        } else {
+            self.catalog.chats.iter().for_each(&mut push);
+        }
+        ui.set_sessions(model(visible));
+        ui.set_last_refresh(
+            format!(
+                "{} 条会话   {}",
+                ui.get_sessions().row_count(),
+                self.refresh_time
+            )
+            .into(),
+        );
+        ui.set_oldest(self.prefs.old_first);
+        ui.set_auto_fold(self.prefs.fold_on_chat);
+    }
+    pub fn draw(&self, ui: &Panel) {
+        self.palette_to_ui(ui);
+        self.projects(ui);
+        self.conversations(ui);
+        self.show_picker(ui);
+        ui.set_account(self.catalog.account_required);
+    }
+    pub fn link(&self, kind: &str, key: &str) -> Result<String, &'static str> {
+        if kind == "chat" {
+            if !self.catalog.chats.iter().any(|row| row.id == key) {
+                return Err("会话已移除，请刷新列表。");
+            }
+            let id = Uuid::parse_str(key).map_err(|_| "会话编号无效。")?;
+            if id.is_nil() {
+                return Err("会话编号无效。");
+            }
+            return Ok(format!("codex://threads/{id}"));
+        }
+        let path = if key.is_empty() {
+            if let Filter::Project(id) = &self.filter {
+                id.as_str()
+            } else {
+                return Err("请先选择项目。");
+            }
+        } else {
+            key
+        };
+        if !self.catalog.projects.iter().any(|p| p.id == path)
+            || !std::path::Path::new(path).is_absolute()
+            || !std::path::Path::new(path).is_dir()
+        {
+            return Err("项目目录不可用，请确认本机路径。");
+        }
+        Ok(format!(
+            "codex://threads/new?path={}",
+            utf8_percent_encode(path, NON_ALPHANUMERIC)
+        ))
+    }
+}
