@@ -260,7 +260,7 @@ fn exercise(output: &Path) -> Check {
     let studio = folders.row_data(3).ok_or("missing section")?;
     let project = folders.row_data(4).ok_or("missing project")?;
     require(
-        studio.count == "4" && project.count == "2",
+        studio.project_count == 4 && project.project_count == 0,
         "section and project counts",
     )?;
     let first = ui.get_sessions().row_data(0).ok_or("missing chat")?;
@@ -392,6 +392,56 @@ fn exercise(output: &Path) -> Check {
     )?;
     publish(0, &busy);
     // Exercise real Slint hit targets, not only the model callbacks.
+    let second = rows.row_data(1).ok_or("second conversation")?;
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(453., 171.),
+    });
+    preview(&window, output, "archive-hover.png")?;
+    click(&window, 453., 171.);
+    require(
+        ui.get_archiving_id() == second.key && ui.get_active_id() == first.key,
+        "one click starts archive without opening the row",
+    )?;
+    preview(&window, output, "archiving.png")?;
+    click(&window, 453., 171.);
+    require(
+        ui.get_archiving_id() == second.key
+            && ui.get_total() == 24
+            && ui.get_active_id() == first.key,
+        "duplicate click cannot open a pending row",
+    )?;
+    let events = app.borrow().events.clone();
+    events.send(crate::Update::ArchiveWaiting(second.key.to_string()))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        ui.get_notice().contains("占用"),
+        "active writer not explained",
+    )?;
+    events.send(crate::Update::Archived(
+        second.key.to_string(),
+        Err("模拟失败".into()),
+    ))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        ui.get_notice() == "模拟失败" && ui.get_archiving_id().is_empty() && ui.get_total() == 24,
+        "failed archive keeps the row and reports the error",
+    )?;
+    action("dismiss", "");
+    click(&window, 453., 103.);
+    require(
+        ui.get_archiving_id().is_empty() && ui.get_active_id() == first.key,
+        "no archive action on a running conversation",
+    )?;
+    publish(
+        0,
+        &[first.key.as_str(), second.key.as_str(), third.key.as_str()],
+    );
+    action("archive", &second.key);
+    require(
+        ui.get_archiving_id().is_empty(),
+        "running conversation cannot be archived",
+    )?;
+    publish(0, &busy);
     let layout = (ui.get_chat_left(), ui.get_chat_top());
     require(
         layout.0 == ui.get_left() + 1. && layout.1 == 52.,
@@ -413,7 +463,9 @@ fn exercise(output: &Path) -> Check {
         "activity in filtered project",
     )?;
     require(
-        ui.get_filter_title() == first.project && ui.get_sessions().row_count() == 3,
+        ui.get_filter_title() == first.project
+            && ui.get_project_filter()
+            && ui.get_sessions().row_count() == 3,
         "actual project row click",
     )?;
     click(&window, 76., 26.);
@@ -654,6 +706,22 @@ fn exercise(output: &Path) -> Check {
     ui.invoke_back();
     require(!ui.get_showing_projects(), "return to sessions")?;
 
+    resize(210, 480);
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(183., 171.),
+    });
+    preview(&window, output, "archive-narrow.png")?;
+    click(&window, 183., 171.);
+    require(
+        ui.get_archiving_id() == second.key,
+        "narrow one-click archive target",
+    )?;
+    events.send(crate::Update::Archived(
+        second.key.to_string(),
+        Err("模拟失败".into()),
+    ))?;
+    app.borrow_mut().poll(&ui);
+    action("dismiss", "");
     // The filter label is resolved from live project metadata. It can change
     // independently of selection, and disappears if that project is removed.
     let original = app.borrow().state.catalog.clone();
@@ -756,6 +824,18 @@ fn exercise(output: &Path) -> Check {
             && !ui.get_searching(),
         "narrow new button targets selected project",
     )?;
+    action("all", "");
+    ui.set_active_id(second.key.clone());
+    action("archive", &second.key);
+    events.send(crate::Update::Archived(second.key.to_string(), Ok(())))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        ui.get_total() == 23
+            && ui.get_active_id().is_empty()
+            && !ui.get_sessions().iter().any(|r| r.key == second.key),
+        "successful archive removes only its row",
+    )?;
+    action("dismiss", "");
     action("collapse", "");
     require(app.borrow().user_fold, "collapse callback")?;
     ui.set_compact(true);
@@ -782,7 +862,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Activity, motion, completion, scope isolation and sorting passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar and project row actions in wide and narrow views passed\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, sixteen PNG previews\n"
+                "One-click archive, duplicate guard, active guard, failure and success passed\n",
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, nineteen PNG previews\n"
             ))?;
             Ok(())
         }

@@ -78,6 +78,13 @@ impl Host {
                 true,
             );
         }
+        // The Windows client paints its separator inside the last logical
+        // pixel of the sidebar. Apply the inset once to either layout source.
+        #[cfg(windows)]
+        let frame = Viewport {
+            width: frame.width.saturating_sub(d.ceil() as u32),
+            ..frame
+        };
         (frame, false)
     }
 }
@@ -128,7 +135,7 @@ mod tests {
         ] {
             let (rect, compact) = host.layout(false, width, 1.);
             assert!(!compact);
-            assert_eq!(rect.width, expected);
+            assert_eq!(rect.width, expected - u32::from(cfg!(windows)));
             assert_eq!(crate::layout_label(&host, width.is_some()), description);
         }
     }
@@ -160,6 +167,48 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_preserves_the_right_separator_without_moving_the_left_edge() {
+        for dpi in [1.0_f64, 1.25, 1.5, 1.75, 2.0] {
+            let mut host = Host {
+                x: -2560,
+                y: 0,
+                width: 2560,
+                height: 1390,
+                dpi,
+                viewport: None,
+                titlebar: 32.,
+            };
+            let (fallback, _) = host.layout(false, Some(447.), 1.);
+            assert_eq!(fallback.x, host.x);
+            assert_eq!(
+                fallback.width + dpi.ceil() as u32,
+                (447. * dpi).floor() as u32
+            );
+            let measured = Viewport {
+                x: -2560,
+                y: 188,
+                width: 559,
+                height: 1084,
+            };
+            host.viewport = Some(measured);
+            let (actual, compact) = host.layout(false, None, 1.);
+            assert!(!compact);
+            assert_eq!(
+                actual,
+                Viewport {
+                    width: 559 - dpi.ceil() as u32,
+                    ..measured
+                }
+            );
+            assert_eq!(
+                host.layout(true, None, 1.).0.width,
+                (38. * dpi).round() as u32
+            );
+        }
+    }
+
+    #[test]
     fn geometry() {
         let mut host = Host {
             x: -1800,
@@ -172,7 +221,7 @@ mod tests {
         };
         let (full, mini) = host.layout(false, Some(440.), 1.);
         assert!(!mini);
-        assert_eq!(full.width, 550);
+        assert_eq!(full.width, if cfg!(windows) { 548 } else { 550 });
         let (tab, mini) = host.layout(true, None, 1.);
         assert!(mini);
         assert_eq!((tab.x, tab.width, tab.height), (-1800, 48, 73));
@@ -184,7 +233,11 @@ mod tests {
             height: 525,
         };
         host.viewport = Some(measured);
-        assert_eq!(host.layout(false, Some(440.), 1.), (measured, false));
+        let visible = Viewport {
+            width: if cfg!(windows) { 313 } else { 315 },
+            ..measured
+        };
+        assert_eq!(host.layout(false, Some(440.), 1.), (visible, false));
         assert!(columns(315. / 1.25, 1., 0., 0.).0);
         host.viewport = None;
         assert!(host.layout(false, Some(201.), 1.).1);

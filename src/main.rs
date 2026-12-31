@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 slint::include_modules!();
 mod appearance;
+mod archive;
 mod catalog;
 mod check;
 mod model;
@@ -26,6 +27,8 @@ enum Update {
     Preferences(Theme, Option<f64>),
     Activity(u64, Option<HashSet<String>>),
     Catalog(Result<catalog::Catalog, String>),
+    ArchiveWaiting(String),
+    Archived(String, Result<(), String>),
 }
 
 struct Controller {
@@ -45,6 +48,7 @@ struct Controller {
     last_activity: Instant,
     pending_settings: bool,
     pending_catalog: bool,
+    discard_catalog: bool,
     next_host: Instant,
     next_login_check: Instant,
     error: bool,
@@ -69,6 +73,7 @@ impl Controller {
             last_activity: Instant::now(),
             pending_settings: false,
             pending_catalog: false,
+            discard_catalog: false,
             next_host: Instant::now(),
             next_login_check: Instant::now(),
             dirty: None,
@@ -99,6 +104,35 @@ impl Controller {
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Update::ArchiveWaiting(id) => {
+                    if ui.get_archiving_id() == id.as_str() {
+                        ui.set_notice(
+                            "客户端仍占用会话。切换到其他会话后，分栏会等待释放并自动重试。".into(),
+                        );
+                    }
+                }
+                Update::Archived(id, result) => {
+                    if ui.get_archiving_id() != id.as_str() {
+                        continue;
+                    }
+                    ui.set_archiving_id("".into());
+                    match result {
+                        Ok(()) => {
+                            self.state.catalog.chats.retain(|chat| chat.id != id);
+                            self.catalog_revision = self.catalog_revision.wrapping_add(1);
+                            if ui.get_active_id() == id.as_str() {
+                                ui.set_active_id("".into());
+                            }
+                            self.state.draw(ui);
+                            ui.set_notice("".into());
+                        }
+                        Err(message) => ui.set_notice(message.into()),
+                    }
+                    self.error = false;
+                    // A catalog snapshot already in flight may predate the archive.
+                    self.discard_catalog = self.pending_catalog;
+                    self.refresh(ui);
+                }
                 Update::Activity(revision, running) => {
                     if revision != self.catalog_revision || self.state.catalog.waiting_for_workspace
                     {
@@ -126,6 +160,10 @@ impl Controller {
                 }
                 Update::Catalog(result) => {
                     self.pending_catalog = false;
+                    if std::mem::take(&mut self.discard_catalog) {
+                        self.refresh(ui);
+                        continue;
+                    }
                     self.next_catalog = Instant::now() + Duration::from_secs(8);
                     match result {
                         Ok(data) => {
@@ -290,6 +328,9 @@ impl Controller {
         }
     }
     fn activate(&mut self, ui: &Panel, kind: &str, id: &str) {
+        if kind == "chat" && ui.get_archiving_id() == id {
+            return;
+        }
         match self.state.link(kind, id) {
             Err(msg) => ui.set_notice(msg.into()),
             Ok(url) => {
@@ -306,8 +347,38 @@ impl Controller {
             }
         }
     }
+
+    fn archive(&mut self, ui: &Panel, id: &str) {
+        if !ui.get_archiving_id().is_empty() {
+            ui.set_notice("正在归档，请稍候。".into());
+            return;
+        }
+        let Some(target) = self.state.archive_target(id).cloned() else {
+            return;
+        };
+        ui.set_notice("".into());
+        ui.set_archiving_id(id.into());
+        // The offscreen checks deliver synthetic completion events. They
+        // never start a service or touch the user's conversations.
+        let Some(native) = &self.native else { return };
+        let Some(cli) = native.archive_cli() else {
+            ui.set_archiving_id("".into());
+            ui.set_notice(archive::UNAVAILABLE.into());
+            return;
+        };
+        let id = target.id.clone();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = archive::run(&cli, target, || {
+                let _ = events.send(Update::ArchiveWaiting(id.clone()));
+            });
+            let _ = events.send(Update::Archived(id, result));
+        });
+    }
+
     fn action(&mut self, ui: &Panel, kind: &str, id: &str) {
         match kind {
+            "archive" => self.archive(ui, id),
             "palette" => {
                 self.state.picker = id.into();
                 self.state.show_picker(ui);

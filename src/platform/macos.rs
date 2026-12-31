@@ -3,6 +3,8 @@
 
 use super::{Host, Viewport};
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 #[repr(C)]
 #[derive(Default)]
@@ -33,6 +35,7 @@ extern "C" {
     fn cp_macos_place(owner: *mut c_void, rect: Rect);
     fn cp_macos_hide(owner: *mut c_void);
     fn cp_macos_open(owner: *mut c_void, url: *const c_char) -> u8;
+    fn cp_macos_archive_cli(owner: *mut c_void, buffer: *mut c_char, capacity: usize) -> u8;
     fn cp_macos_system_dark() -> u8;
     fn cp_macos_action(owner: *mut c_void) -> u8;
     fn cp_macos_autostart() -> u8;
@@ -115,6 +118,19 @@ impl Native {
         };
         // NSWorkspace resolves the request asynchronously.
         unsafe { cp_macos_open(self.owner, url.as_ptr()) != 0 }
+    }
+
+    /// Resolve afresh for each archive request. Never search PATH or another installation.
+    pub fn archive_cli(&self) -> Option<PathBuf> {
+        let mut buffer = [0u8; 4096];
+        let found =
+            unsafe { cp_macos_archive_cli(self.owner, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if found == 0 {
+            return None;
+        }
+        let bytes = CStr::from_bytes_until_nul(&buffer).ok()?.to_bytes();
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+        path.is_absolute().then_some(path)
     }
 
     pub fn system_dark(&self) -> bool {

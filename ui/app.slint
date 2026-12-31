@@ -19,6 +19,7 @@ export component Panel inherits Window {
     in property <[Chat]> sessions;
     in property <[Swatch]> swatches;
     in property <string> active-id;
+    in property <string> archiving-id;
     in property <string> picker-name;
     in property <string> notice;
     in property <string> layout-status;
@@ -32,6 +33,7 @@ export component Panel inherits Window {
     in property <int> total;
     in property <string> filter-title;
     in property <bool> filtered;
+    in property <bool> project-filter;
     in property <float> left;
     in-out property <bool> settings;
     in-out property <bool> showing-projects;
@@ -119,7 +121,7 @@ export component Panel inherits Window {
                         }
                         Text {
                             x:heading.width + 7px; width:self.preferred-width;
-                            visible:!root.waiting-for-workspace && (root.filtered || root.narrow) && self.x + self.width <= parent.width;
+                            visible:!root.waiting-for-workspace && !root.project-filter && (root.filtered || root.narrow) && self.x + self.width <= parent.width;
                             height:parent.height; vertical-alignment:center;
                             text:"\{root.sessions.length}"; font-size:12px*root.s; color:root.p.muted;
                         }
@@ -158,6 +160,8 @@ export component Panel inherits Window {
                     mouse-drag-pan-enabled:false;
                     for chat in root.sessions : ChatRow {
                         item:chat; p:root.p; selected:root.active-id==chat.key;
+                        archiving:root.archiving-id==chat.key;
+                        archive=>{keys.focus();root.action("archive",chat.key);}
                         animate-running:!root.pause-indicators && !root.settings && !root.waiting-for-workspace && !root.project-mode;
                         open=>{keys.focus();root.action("chat",chat.key);}
                     }

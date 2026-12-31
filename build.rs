@@ -21,6 +21,7 @@ fn main() {
             "QuartzCore",
             "CoreFoundation",
             "ServiceManagement",
+            "Security",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

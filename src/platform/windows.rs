@@ -580,6 +580,23 @@ impl Native {
         }
     }
 
+    pub fn archive_cli(&self) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        let client = self.client.as_ref()?;
+        client.bounds()?;
+        let mut image = [0u16; 1024];
+        let mut len = image.len() as u32;
+        if !is_desktop(client.process)
+            || unsafe {
+                QueryFullProcessImageNameW(client.process, 0, image.as_mut_ptr(), &mut len)
+            } == 0
+        {
+            return None;
+        }
+        let exe = std::path::PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
+        Some(exe.parent()?.join("resources").join("codex.exe"))
+    }
+
     pub fn system_dark(&self) -> bool {
         let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
         let mut light = 1u32;

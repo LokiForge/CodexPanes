@@ -1,6 +1,6 @@
 [package]
 name = "codex-panes"
-version = "2.2.8"
+version = "2.3.1"
 edition = "2021"
 rust-version = "1.95"
 publish = false
