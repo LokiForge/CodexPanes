@@ -272,6 +272,17 @@ internal static class Checks
             pane.PrepareMockOverlay(key);
             pane.UpdateLayout();
             verify(pane.Layout.IsVisible && pane.Title.Contains("浮层") && Math.Abs(pane.ActualWidth-440)<2,"owned overlay WPF layout");
+            var scroll=Descendants(pane.Chats).OfType<ScrollViewer>().First();
+            var bar=Descendants(scroll).OfType<System.Windows.Controls.Primitives.ScrollBar>().First();
+            var handle=Descendants(bar).OfType<Border>().First(b=>b.Name=="Handle");
+            verify(bar.ActualWidth>=8 && handle.Width<3 && bar.Opacity==0,
+                "thin idle scrollbar with a larger drag target");
+            scroll.ScrollToVerticalOffset(54);
+            pane.UpdateLayout();
+            verify(scroll.VerticalOffset>0 && Descendants(pane.Projects).OfType<ScrollViewer>().First().VerticalOffset==0,
+                "scrolling chats leaves the project list in place");
+            scroll.ScrollToTop();
+            pane.UpdateLayout();
             var band=Descendants(pane.Projects).OfType<Border>().First(x=>x.Name=="GroupBand");
             var rightClick=new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,System.Windows.Input.MouseButton.Right)
                 { RoutedEvent=UIElement.PreviewMouseRightButtonUpEvent };
