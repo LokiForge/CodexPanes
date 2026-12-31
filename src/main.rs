@@ -305,9 +305,6 @@ impl Controller {
         if ui.get_layout_status() != status {
             ui.set_layout_status(status.into());
         }
-        if ui.get_needs_access() == host.access {
-            ui.set_needs_access(!host.access);
-        }
         if !self.state.catalog.account_required && now >= self.next_catalog {
             self.refresh(ui);
         }
@@ -377,11 +374,6 @@ impl Controller {
                     n.reveal();
                 }
             }
-            "access" => {
-                if let Some(n) = &self.native {
-                    n.request_access();
-                }
-            }
             "dismiss" => ui.set_notice("".into()),
             "quit" => {
                 self.flush(ui);
@@ -428,12 +420,10 @@ impl Controller {
 fn layout_label(host: &Host, has_width: bool) -> &'static str {
     if host.viewport.is_some() {
         "已同步 ChatGPT 侧栏滚动区"
-    } else if !host.access {
-        "当前按窗口尺寸估算。允许辅助功能访问后可自动识别侧栏。"
     } else if has_width {
-        "使用 ChatGPT 保存的侧栏宽度，自动估算上下边界。"
+        "已按 ChatGPT 保存的侧栏宽度自动调整"
     } else {
-        "暂时无法识别侧栏，已按窗口和字号自动调整。"
+        "已按窗口大小和字号自动调整"
     }
 }
 

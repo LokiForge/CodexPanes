@@ -461,7 +461,6 @@ impl Native {
             height: (r.bottom - r.top) as u32,
             dpi,
             titlebar: 32.0,
-            access: true,
             viewport,
         })
     }
@@ -576,8 +575,6 @@ impl Native {
             opened
         }
     }
-
-    pub fn request_access(&self) {}
 
     pub fn system_dark(&self) -> bool {
         let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");

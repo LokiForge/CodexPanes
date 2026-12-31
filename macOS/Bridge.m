@@ -8,6 +8,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <dispatch/dispatch.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,10 +21,11 @@ typedef struct {
 typedef struct {
     CPRect frame, sidebar;
     double titlebar;
-    uint8_t access, measured;
+    uint8_t measured;
 } CPReading;
 
 _Static_assert(sizeof(CPRect) == 16 && sizeof(CPReading) == 48, "Unexpected Rust bridge layout");
+_Static_assert(offsetof(CPReading, measured) == 40, "Unexpected sidebar flag offset");
 
 // Round inward. In particular, leave the native sidebar resize handle exposed.
 static CPRect CPPoints(CGRect rect) {
@@ -400,6 +402,8 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
 - (void)readSidebar:(CGRect)target {
     NSTimeInterval now = CPNow();
     if (now >= _nextTrust) {
+        // Use any existing grant silently. A missing grant uses the normal
+        // window-based layout and never triggers an authorization request.
         _trusted = AXIsProcessTrusted();
         _nextTrust = now + (_trusted ? 1 : 2);
         if (!_trusted) {
@@ -482,7 +486,6 @@ static id CPFindSidebar(id node, unsigned depth, BOOL navigation, CPSearch *sear
     reading->frame = CPPoints(frame);
     reading->titlebar = [NSWindow frameRectForContentRect:NSZeroRect
                                                styleMask:NSWindowStyleMaskTitled].size.height;
-    reading->access = _trusted;
     if (_measurement.kind == CPMeasured) {
         // Preserve the sampled margins when a window moves between AX reads.
         CGRect area = CGRectMake(frame.origin.x, frame.origin.y + _measurement.top,
@@ -595,14 +598,6 @@ void cp_macos_hide(void *context) {
 uint8_t cp_macos_open(void *context, const char *url) {
     @autoreleasepool {
         return [(__bridge CPPaneBridge *)context open:[NSString stringWithUTF8String:url]];
-    }
-}
-
-void cp_macos_request_access(void) {
-    @autoreleasepool {
-        // Called only from the explicit permission button. Sampling never prompts.
-        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
-        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
     }
 }
 

@@ -31,7 +31,6 @@ pub struct Host {
     pub dpi: f64,
     pub viewport: Option<Viewport>,
     pub titlebar: f64,
-    pub access: bool,
 }
 
 impl Host {
@@ -107,6 +106,28 @@ mod tests {
         }
     }
     #[test]
+    fn unmeasured_sidebar_works_with_or_without_saved_width() {
+        let host = Host {
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+            dpi: 1.,
+            viewport: None,
+            titlebar: 32.,
+        };
+        for (width, expected, description) in [
+            (Some(390.), 390, "已按 ChatGPT 保存的侧栏宽度自动调整"),
+            (None, 432, "已按窗口大小和字号自动调整"),
+        ] {
+            let (rect, compact) = host.layout(false, width, 1.);
+            assert!(!compact);
+            assert_eq!(rect.width, expected);
+            assert_eq!(crate::layout_label(&host, width.is_some()), description);
+        }
+    }
+
+    #[test]
     fn geometry() {
         let mut host = Host {
             x: -1800,
@@ -116,7 +137,6 @@ mod tests {
             dpi: 1.25,
             viewport: None,
             titlebar: 32.,
-            access: true,
         };
         let (full, mini) = host.layout(false, Some(440.), 1.);
         assert!(!mini);

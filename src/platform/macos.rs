@@ -19,9 +19,11 @@ struct Reading {
     frame: Rect,
     sidebar: Rect,
     titlebar: f64,
-    access: u8,
     measured: u8,
 }
+
+const _: () =
+    assert!(std::mem::size_of::<Reading>() == 48 && std::mem::offset_of!(Reading, measured) == 40);
 
 extern "C" {
     fn cp_macos_new(view: *mut c_void) -> *mut c_void;
@@ -30,7 +32,6 @@ extern "C" {
     fn cp_macos_place(owner: *mut c_void, rect: Rect);
     fn cp_macos_hide(owner: *mut c_void);
     fn cp_macos_open(owner: *mut c_void, url: *const c_char) -> u8;
-    fn cp_macos_request_access();
     fn cp_macos_system_dark() -> u8;
     fn cp_macos_action(owner: *mut c_void) -> u8;
     fn cp_macos_autostart() -> u8;
@@ -86,7 +87,6 @@ impl Native {
             dpi: 1.0,
             viewport,
             titlebar: data.titlebar,
-            access: data.access != 0,
         })
     }
 
@@ -110,10 +110,6 @@ impl Native {
         };
         // NSWorkspace resolves the request asynchronously.
         unsafe { cp_macos_open(self.owner, url.as_ptr()) != 0 }
-    }
-
-    pub fn request_access(&self) {
-        unsafe { cp_macos_request_access() }
     }
 
     pub fn system_dark(&self) -> bool {
