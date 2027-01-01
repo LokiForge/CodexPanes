@@ -416,8 +416,8 @@ impl State {
             }
             return Ok(format!("codex://threads/{id}"));
         }
-        // A row action always uses its own folder. The toolbar and shortcut
-        // defer to the native new-chat screen when no folder is selected.
+        // A row uses its own folder. The toolbar opens the native new-chat
+        // screen when no folder is selected.
         let path = match (&self.filter, key) {
             (Filter::Project(id), "") if !id.is_empty() => id.as_str(),
             (_, "") => return Ok("codex://threads/new".to_owned()),

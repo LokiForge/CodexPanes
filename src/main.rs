@@ -436,11 +436,6 @@ impl Controller {
                 self.state.conversations(ui);
                 ui.invoke_reset_scroll();
             }
-            "first" => {
-                if let Some(item) = ui.get_sessions().row_data(0) {
-                    self.activate(ui, "chat", &item.key);
-                }
-            }
             "chat" | "new" => self.activate(ui, kind, id),
             "collapse" => self.user_fold = true,
             "expand" => {
@@ -502,10 +497,9 @@ fn bind(ui: &Panel, controller: Rc<RefCell<Controller>>) {
         }
     });
     let weak = ui.as_weak();
-    let state = controller.clone();
     ui.on_resize_pane(move |pos| {
         if let Some(ui) = weak.upgrade() {
-            let mut c = state.borrow_mut();
+            let mut c = controller.borrow_mut();
             let width = c.width;
             if width <= 0. || ui.get_narrow() {
                 return;
@@ -517,31 +511,6 @@ fn bind(ui: &Panel, controller: Rc<RefCell<Controller>>) {
             };
             c.size(&ui, width);
             c.modified();
-        }
-    });
-    let weak = ui.as_weak();
-    ui.on_hotkey(move |command| {
-        let Some(ui) = weak.upgrade() else { return };
-        if !ui.get_picker_name().is_empty() || ui.get_showing_projects() {
-            return;
-        }
-        let rows = ui.get_sessions();
-        let len = rows.row_count();
-        if len == 0 {
-            return;
-        }
-        let i = rows.iter().position(|c| c.key == ui.get_active_id());
-        let next = match command.as_str() {
-            "next" => i.map(|i| (i + 1).min(len - 1)).unwrap_or(0),
-            "prev" => i.unwrap_or(1).saturating_sub(1),
-            _ => i.unwrap_or(0),
-        };
-        if let Some(row) = rows.row_data(next) {
-            ui.set_active_id(row.key.clone());
-            ui.invoke_reveal_row(next as i32);
-            if command == "open" {
-                controller.borrow_mut().activate(&ui, "chat", &row.key);
-            }
         }
     });
 }

@@ -53,9 +53,8 @@ export component Panel inherits Window {
     private property <length> tool-space: root.tight ? 112px : 148px;
     callback action(string,string);
     callback resize-pane(float);
-    callback hotkey(string);
     public function close-search() {
-        root.searching=false; root.query=""; keys.focus();
+        root.searching=false; root.query=""; panel-focus.focus();
     }
     function show-all() {
         root.close-search();
@@ -69,31 +68,15 @@ export component Panel inherits Window {
         }
     }
     public function reset-scroll() { chats.content-y=0px; }
-    public function reveal-row(i:int) { chats.ensure-row-visible(i,ScrollBehavior.instant); }
     public function back() {
         if root.picker-name!="" {root.action("cancel","");}
         else if root.settings { root.settings=false; }
         else if root.searching { root.close-search(); root.action("search",""); }
         else if root.showing-projects { root.showing-projects=false; }
     }
-    forward-focus:keys;
-    keys := FocusScope {
-        key-pressed(e)=>{
-            if e.text==Key.Escape { root.back();return accept; }
-            if e.modifiers.control {
-                if e.text=="f" || e.text=="k" {root.search();return accept;}
-                if e.text=="r" {root.action("refresh","");return accept;}
-                if e.text=="m" {root.action("collapse","");return accept;}
-                if e.text=="n" && !root.searching && !root.settings {root.action("new","");return accept;}
-            }
-            if e.text==Key.F5 {root.action("refresh","");return accept;}
-            if !root.searching && !root.settings && !root.waiting-for-workspace && root.sessions.length > 0 {
-                if e.text==Key.DownArrow {root.hotkey("next");return accept;}
-                if e.text==Key.UpArrow {root.hotkey("prev");return accept;}
-                if e.text==Key.Return {root.hotkey("open");return accept;}
-            }
-            reject
-        }
+    // Give focus back to the panel after leaving the search field.
+    forward-focus:panel-focus;
+    panel-focus := FocusScope {
         Rectangle {
             visible:!root.compact && !root.settings;
             clip:true;
@@ -132,7 +115,7 @@ export component Panel inherits Window {
                         spacing:root.tight?1px:4px;
                         Action { p:root.p;kind:"new";label:"新建会话";triggered=>{root.action("new","");} }
                         Action { p:root.p;kind:"search";label:"搜索会话";triggered=>{root.search();} }
-                        Action { p:root.p;kind:"settings";label:"分栏设置";triggered=>{root.settings=true;keys.focus();} }
+                        Action { p:root.p;kind:"settings";label:"分栏设置";triggered=>{root.settings=true;panel-focus.focus();} }
                         Action { p:root.p;kind:"minus";label:"收起";triggered=>{root.action("collapse","");} }
                     }
                     Rectangle {
@@ -147,10 +130,9 @@ export component Panel inherits Window {
                             font-size:13px; color:root.p.ink; single-line:true;vertical-alignment:center;
                             selection-background-color:root.p.accent;selection-foreground-color:root.p.on-accent;
                             edited=>{root.action("search",self.text);}
-                            accepted=>{if !root.waiting-for-workspace {root.action("first","");}}
                         }
                         Action {x:parent.width - 31px; y:1px; width:30px;height:30px;p:root.p;kind:"close";label:"关闭搜索";glyph-size:14px;
-                            triggered=>{root.close-search();root.action("search","");} }
+                            triggered=>{root.back();} }
                     }
                 }
                 chats := ListView {
@@ -162,9 +144,9 @@ export component Panel inherits Window {
                         item:chat; p:root.p; selected:root.active-id==chat.key;
                         archiving:root.archiving-id==chat.key;
                         archive-pending:root.archiving-id!="";
-                        archive=>{keys.focus();root.action("archive",chat.key);}
+                        archive=>{panel-focus.focus();root.action("archive",chat.key);}
                         animate-running:!root.pause-indicators && !root.settings && !root.waiting-for-workspace && !root.project-mode;
-                        open=>{keys.focus();root.action("chat",chat.key);}
+                        open=>{panel-focus.focus();root.action("chat",chat.key);}
                     }
                 }
                 if !root.project-mode && !root.waiting-for-workspace: SlimScroll {
@@ -241,7 +223,7 @@ export component Panel inherits Window {
         if root.settings && !root.compact: Rectangle {
             background:root.use-material ? transparent : root.p.bg;
             Text {x:14px;y:0;height:43px;text:"分栏设置";font-weight:600;font-size:15px;color:root.p.ink;vertical-alignment:center;}
-            Action {p:root.p;x:parent.width - 57px;y:6px;width:50px;height:30px;caption:"完成";label:self.caption;triggered=>{root.settings=false;}}
+            Action {p:root.p;x:parent.width - 57px;y:6px;width:50px;height:30px;caption:"完成";label:self.caption;triggered=>{root.back();}}
             Flickable {
                 x:0;y:44px;width:parent.width;height:max(1px,parent.height - 44px);
                 content-width:self.width;content-height:settings-layout.preferred-height;

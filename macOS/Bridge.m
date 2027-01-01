@@ -451,8 +451,6 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
     BOOL _hostActive;
     NSStatusItem *_status;
     NSMenuItem *_toggle;
-    NSMenu *_previousMenu;
-    NSMenu *_commandMenu;
     NSRunningApplication *_host;
     NSTimeInterval _nextLookup;
     CGWindowID _windowID;
@@ -476,31 +474,15 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
     NSMenuItem *show = [menu addItemWithTitle:@"显示分栏" action:@selector(choose:) keyEquivalent:@""];
     show.target = self;
     show.tag = 1;
-    _toggle = [menu addItemWithTitle:@"展开或收起分栏" action:@selector(choose:) keyEquivalent:@"m"];
+    _toggle = [menu addItemWithTitle:@"展开或收起分栏" action:@selector(choose:) keyEquivalent:@""];
     _toggle.target = self;
     _toggle.tag = 2;
     [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *quit = [menu addItemWithTitle:@"退出 Codex Panes" action:@selector(choose:) keyEquivalent:@"q"];
+    NSMenuItem *quit = [menu addItemWithTitle:@"退出 Codex Panes" action:@selector(choose:) keyEquivalent:@""];
     quit.target = self;
     quit.tag = 3;
     _status.menu = menu;
     return self;
-}
-
-// The menu bar item handles shortcuts while its menu is tracking. Also route
-// Cmd+M and Cmd+Q to the same actions when the Slint window has focus. No
-// keyboard monitor is installed. Leave text editing shortcuts to Slint.
-- (void)installShortcuts {
-    if (_commandMenu && NSApp.mainMenu == _commandMenu) return;
-    _previousMenu = NSApp.mainMenu;
-    _commandMenu = [[NSMenu alloc] initWithTitle:@"Codex Panes"];
-    NSMenuItem *root = [NSMenuItem new];
-    [_commandMenu addItem:root];
-    root.submenu = [_status.menu copy];
-    for (NSMenuItem *item in root.submenu.itemArray) {
-        if (![item isSeparatorItem]) item.target = self;
-    }
-    NSApp.mainMenu = _commandMenu;
 }
 
 - (void)choose:(NSMenuItem *)item {
@@ -518,7 +500,6 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
 
 - (void)invalidate {
     [_backdrop detach];
-    if (_commandMenu && NSApp.mainMenu == _commandMenu) NSApp.mainMenu = _previousMenu;
     if (_status) {
         _status.menu = nil;
         [NSStatusBar.systemStatusBar removeStatusItem:_status];
@@ -568,7 +549,6 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
 
 - (BOOL)sample:(CPReading *)reading {
     if (!_view || NSApp.hidden) return NO;
-    [self installShortcuts];
     if (NSApp.activationPolicy == NSApplicationActivationPolicyRegular) {
         // winit can finish configuring the application after creating the view.
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

@@ -10,7 +10,7 @@ use chrono::{Local, TimeZone};
 use slint::platform::{
     self,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
-    Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+    Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
 };
 use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
 use std::{cell::RefCell, error::Error, fs, io::BufWriter, path::Path, rc::Rc, time::Duration};
@@ -142,6 +142,13 @@ fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     window.dispatch_event(WindowEvent::PointerPressed { position, button });
     window.dispatch_event(WindowEvent::PointerReleased { position, button });
     window.dispatch_event(WindowEvent::PointerExited);
+    platform::update_timers_and_animations();
+}
+
+fn key(window: &MinimalSoftwareWindow, text: impl Into<slint::SharedString>) {
+    let text = text.into();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
     platform::update_timers_and_animations();
 }
 
@@ -494,7 +501,7 @@ fn exercise(output: &Path) -> Check {
     action("chat", &second.key);
     require(
         ui.get_active_id() == first.key,
-        "pending row opened from keyboard",
+        "pending row opened through the chat action",
     )?;
     let events = app.borrow().events.clone();
     events.send(crate::Update::Archived(
@@ -640,16 +647,60 @@ fn exercise(output: &Path) -> Check {
         ui.get_active_id().is_empty() && ui.get_notice().is_empty() && !ui.get_searching(),
         "new conversation in All view",
     )?;
+    // Watch the action callback too: refresh has no visible effect in demo mode.
+    let invoked = Rc::new(std::cell::Cell::new(false));
+    let seen = invoked.clone();
+    ui.on_action(move |_, _| seen.set(true));
+    for modifier in [Key::Control, Key::Meta] {
+        let text: slint::SharedString = modifier.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        for letter in ["k", "f", "n", "m", "r"] {
+            key(&window, letter);
+            require(
+                !ui.get_searching() && !invoked.get(),
+                "modifier chord triggered a pane command",
+            )?;
+        }
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    for code in [Key::F5, Key::DownArrow, Key::UpArrow, Key::Return] {
+        key(&window, code);
+        require(
+            !invoked.get() && ui.get_active_id().is_empty(),
+            "key triggered a pane action or selected a chat",
+        )?;
+    }
+    crate::bind(&ui, app.clone());
     ui.set_active_id(first.key.clone());
     click(&window, 383., 26.);
     require(ui.get_searching(), "actual search icon click")?;
-    ui.invoke_back();
+    key(&window, "登");
+    key(&window, "录");
+    require(
+        ui.get_query() == "登录" && ui.get_sessions().row_count() == 3,
+        "search text input",
+    )?;
+    key(&window, Key::Return);
+    key(&window, Key::Escape);
+    require(
+        ui.get_active_id() == first.key && ui.get_searching() && ui.get_query() == "登录",
+        "Return opened a search result or Escape closed search",
+    )?;
+    click(&window, 451., 26.);
+    key(&window, "x");
+    require(
+        !ui.get_searching() && ui.get_query().is_empty() && ui.get_sessions().row_count() == 24,
+        "search close button",
+    )?;
     click(&window, 418., 26.);
     require(
         ui.get_settings() && ui.get_chat_left() < 0.,
         "actual preferences click",
     )?;
-    ui.invoke_back();
+    key(&window, Key::Escape);
+    require(ui.get_settings(), "Escape closed settings")?;
+    click(&window, 448., 21.);
+    require(!ui.get_settings(), "settings Done button")?;
     click(&window, 458., 26.);
     require(app.borrow().user_fold, "actual minimize click")?;
     action("expand", "");
@@ -969,6 +1020,7 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "PASS · Slint software renderer, synthetic data only\n",
                 "11 projects, 3 sections, 24 sessions, local clock and day labels\n",
                 "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
+                "Former key bindings inactive, typing and mouse search controls passed\n",
                 "Follow setting, session opening and automatic workspace sync passed\n",
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
                 "Activity, question and project indicators, motion, completion, scope isolation and sorting passed\n",
