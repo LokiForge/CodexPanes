@@ -17,7 +17,6 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{ComponentHandle, Model, Timer, TimerMode};
 use std::{
     cell::RefCell,
-    collections::HashSet,
     rc::Rc,
     sync::mpsc,
     time::{Duration, Instant},
@@ -25,7 +24,7 @@ use std::{
 
 enum Update {
     Preferences(Theme, Option<f64>),
-    Activity(u64, Option<HashSet<String>>),
+    Activity(u64, Option<catalog::activity::Activity>),
     Catalog(Result<catalog::Catalog, String>),
     Archived(String, Result<(), String>),
     ArchivePathChanged,
@@ -140,17 +139,17 @@ impl Controller {
                     self.discard_catalog = self.pending_catalog;
                     self.refresh(ui);
                 }
-                Update::Activity(revision, running) => {
+                Update::Activity(revision, activity) => {
                     if revision != self.catalog_revision || self.state.catalog.waiting_for_workspace
                     {
                         continue;
                     }
-                    if let Some(running) = running {
+                    if let Some(activity) = activity {
                         self.last_activity = Instant::now();
-                        self.state.set_running(ui, running);
+                        self.state.set_activity(ui, activity);
                     } else if self.last_activity.elapsed() >= Duration::from_secs(3) {
                         // A short database lock should not make a busy indicator blink.
-                        self.state.set_running(ui, HashSet::new());
+                        self.state.set_activity(ui, Default::default());
                     }
                 }
                 Update::Preferences(theme, width) => {

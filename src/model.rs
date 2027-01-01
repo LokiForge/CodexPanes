@@ -1,5 +1,6 @@
 use crate::{
     appearance::{blend, Palette as ThemeColors, SWATCHES},
+    catalog::activity::{Activity, Status},
     catalog::{Catalog, Project},
     preferences::Preferences,
     Chat, Entry, Panel, Swatch,
@@ -53,7 +54,7 @@ impl Filter {
 pub struct State {
     pub prefs: Preferences,
     pub catalog: Catalog,
-    running: HashSet<String>,
+    activity: Activity,
     pub filter: Filter,
     pub palette: ThemeColors,
     pub picker: String,
@@ -71,7 +72,7 @@ impl State {
             prefs,
             palette,
             catalog: Catalog::default(),
-            running: HashSet::new(),
+            activity: Activity::new(),
             filter: Filter::All,
             picker: String::new(),
             scale: 1.,
@@ -107,8 +108,8 @@ impl State {
                     .clone(),
             );
         }
-        if !self.running.is_empty() {
-            self.running.retain(|id| {
+        if !self.activity.is_empty() {
+            self.activity.retain(|id, _| {
                 !data.waiting_for_workspace
                     && data.chats.iter().any(|c| {
                         &c.id == id
@@ -123,19 +124,52 @@ impl State {
         self.catalog = data;
     }
 
-    // Keep the list model and its scroll position intact when a turn starts
-    // or finishes. Filtering and sorting will rebuild from the same ID set.
-    pub fn set_running(&mut self, ui: &Panel, running: HashSet<String>) {
-        if self.running == running {
+    // Project indicators reflect the entire scoped catalog, even when the
+    // conversation with the question is filtered out of the right column.
+    fn waiting_projects(&self) -> HashSet<&str> {
+        self.catalog
+            .chats
+            .iter()
+            .filter(|c| self.activity.get(&c.id) == Some(&Status::Waiting))
+            .map(|c| c.project_id.as_str())
+            .collect()
+    }
+
+    // Update both models in place to preserve selection and scroll position.
+    pub fn set_activity(&mut self, ui: &Panel, activity: Activity) {
+        if self.activity == activity {
             return;
         }
-        self.running = running;
+        self.activity = activity;
         let sessions = ui.get_sessions();
         for (index, mut row) in sessions.iter().enumerate() {
-            let active = self.running.contains(row.key.as_str());
-            if row.running != active {
-                row.running = active;
+            let status = self.activity.get(row.key.as_str());
+            let running = status == Some(&Status::Running);
+            let waiting = status == Some(&Status::Waiting);
+            if row.running != running || row.waiting != waiting {
+                row.running = running;
+                row.waiting = waiting;
                 sessions.set_row_data(index, row);
+            }
+        }
+        let projects = self.waiting_projects();
+        let sections: HashSet<_> = self
+            .catalog
+            .projects
+            .iter()
+            .filter(|p| projects.contains(p.id.as_str()))
+            .map(|p| p.section_id.as_str())
+            .collect();
+        let entries = ui.get_folders();
+        for (index, mut row) in entries.iter().enumerate() {
+            let waiting = if row.section {
+                row.folded && sections.contains(row.key.as_str())
+            } else {
+                projects.contains(row.key.as_str())
+            };
+            if row.waiting != waiting {
+                row.waiting = waiting;
+                entries.set_row_data(index, row);
             }
         }
     }
@@ -232,6 +266,7 @@ impl State {
         ));
     }
     pub fn projects(&self, ui: &Panel) {
+        let waiting = self.waiting_projects();
         let mut groups = Vec::<(&str, Vec<&Project>)>::new();
         let mut indices = HashMap::<&str, usize>::new();
         for p in &self.catalog.projects {
@@ -263,6 +298,7 @@ impl State {
                     key: id.into(),
                     label: header.section_name.as_str().into(),
                     section: true,
+                    waiting: folded && group.iter().any(|p| waiting.contains(p.id.as_str())),
                     project_count: group.len() as i32,
                     ..base.clone()
                 });
@@ -272,6 +308,7 @@ impl State {
                     list.push(Entry {
                         key: p.id.as_str().into(),
                         label: p.name.as_str().into(),
+                        waiting: waiting.contains(p.id.as_str()),
                         ..base.clone()
                     });
                 }
@@ -325,7 +362,8 @@ impl State {
             let accent = self.paint(&p.section_id).1;
             visible.push(Chat {
                 key: c.id.as_str().into(),
-                running: self.running.contains(&c.id),
+                running: self.activity.get(&c.id) == Some(&Status::Running),
+                waiting: self.activity.get(&c.id) == Some(&Status::Waiting),
                 title: c.title.replace(['\n', '\r'], " ").into(),
                 project: p.name.as_str().into(),
                 clock: time.format("%H:%M").to_string().into(),

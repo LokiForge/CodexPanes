@@ -1,5 +1,24 @@
 import {Palette, Entry, Chat, Icon, Action} from "parts.slint";
 
+component WaitingBadge inherits Rectangle {
+    in property <Palette> p;
+    in property <bool> compact;
+    private property <color> ink: p.dark ? #a6ceef : #195c92;
+    height:clamp(22px*p.scale,20px,26px);
+    border-radius:self.height/2;
+    background:compact ? transparent : ink.with-alpha(p.dark ? 0.14 : 0.10);
+    if root.compact: Icon {
+        width:clamp(17px*root.p.scale,15px,19px); height:self.width;
+        x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+        kind:"question"; ink:root.ink;
+    }
+    if !root.compact: Text {
+        text:"等待输入"; color:root.ink;
+        font-size:clamp(12px*root.p.scale,11px,14px);
+        horizontal-alignment:center; vertical-alignment:center;
+    }
+}
+
 export component ProjectRow inherits Rectangle {
     in property <Palette> p;
     in property <Entry> item;
@@ -9,6 +28,7 @@ export component ProjectRow inherits Rectangle {
     private property <float> s: p.scale;
     private property <length> indent: item.grouped ? (tight ? 18px : 24px) * s : 0px;
     private property <color> title-color: item.accent;
+    private property <length> waiting-width:clamp(64px*s,60px,74px);
     height: item.section ? (item.folded ? 43px : 38px) * s : max(35px * s, min(53px * s, measure.preferred-height + 12px * s));
     if root.item.section : section := Rectangle {
         x: 7px; width: parent.width - 14px; height: 36px * root.s;
@@ -20,9 +40,14 @@ export component ProjectRow inherits Rectangle {
             kind:root.item.folded?"next":"down"; ink:root.title-color;
         }
         Text {
-            x:collapse.width; width:parent.width - self.x - (root.tight ? 6px : 29px);
+            x:collapse.width; width:max(0px,parent.width - self.x - (root.tight ? 6px : 29px)
+                - (root.item.waiting ? (root.tight ? 23px : 30px) : 0px));
             text:root.item.label; overflow:elide; vertical-alignment:center;
             font-size:(root.tight?13px:14px) * root.s; font-weight:600; color:root.title-color;
+        }
+        if root.item.waiting: WaitingBadge {
+            p:root.p; compact:true; width:20px;
+            x:parent.width - self.width - (root.tight ? 5px : 35px); y:(parent.height - self.height)/2;
         }
         if !root.tight: Text {
             x:parent.width - 35px; width:26px; text:"\{root.item.project-count}"; horizontal-alignment:right; vertical-alignment:center;
@@ -37,6 +62,7 @@ export component ProjectRow inherits Rectangle {
         select-area := TouchArea {
             x:collapse.width; width:parent.width - self.x; mouse-cursor:pointer;
             accessible-role:button; accessible-label:root.item.label;
+            accessible-description:root.item.waiting?"分区内有会话等待输入":"";
             clicked=>{root.act("group",root.item.key);}
             pointer-event(e)=>{ if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.choose-color(root.item.key,self.absolute-position.y);} }
         }
@@ -49,26 +75,36 @@ export component ProjectRow inherits Rectangle {
             y:1px; height:parent.height - 2px; border-radius:8px;
             background:hot?root.p.hover:transparent;
             property <bool> hot: click-area.has-hover || edit-area.has-hover;
+            property <bool> show-edit:hot && root.item.key!="";
+            property <bool> compact-badge:self.width < title.x + natural.preferred-width + root.waiting-width + 13px;
+            property <length> badge-width:compact-badge ? 20px : root.waiting-width;
+            property <length> title-inset:root.item.waiting ? badge-width + 9px : show-edit ? 27px : 6px;
             if !root.item.grouped:Icon {x:6px; y:(parent.height - self.height)/2; width:16px; height:16px; kind:"bubble";ink:root.p.muted;}
+            natural := Text { visible:false; text:root.item.label; font-size:title.font-size; }
+            if root.item.waiting && !body.show-edit: WaitingBadge {
+                p:root.p; compact:body.compact-badge; width:body.badge-width;
+                x:parent.width - self.width - 5px; y:(parent.height - self.height)/2;
+            }
             // The hover button may shorten the label, but never move the rows below it.
             measure := Text {
                 visible:false; width:max(0px,parent.width - title.x - 6px);
                 text:root.item.label; wrap:word-wrap; font-size:title.font-size;
             }
             title := Text {
-                x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - (body.hot && root.item.key!="" ? 27px : 6px));
+                x:root.item.grouped?8px:28px; width:max(0px,parent.width - self.x - body.title-inset);
                 font-size:(root.tight?13px:14px)*root.s; font-weight:400;
                 text:root.item.label; wrap:word-wrap; overflow:elide; vertical-alignment:center;
                 color:root.p.ink;
             }
             click-area := TouchArea {
                 mouse-cursor:pointer; accessible-role:button; accessible-label:root.item.label;
+                accessible-description:root.item.waiting?"有会话等待输入":"";
                 clicked=>{root.act("project",root.item.key);}
             }
             edit-area := TouchArea {
                 enabled:root.item.key!=""; x:parent.width - self.width; width:26px; mouse-cursor:pointer;
                 accessible-role:button; accessible-label:"在"+root.item.label+"中新建会话";
-                if body.hot && root.item.key!="":Icon {
+                if body.show-edit:Icon {
                     x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
                     width:16px; height:16px; kind:"new"; ink:edit-area.has-hover?root.p.ink:root.p.sub;
                 }
@@ -115,6 +151,7 @@ export component ChatRow inherits Rectangle {
     property <length> day-height:item.day==""?0px:29px*s;
     private property <length> ring-size:clamp(15px*s,14px,16px);
     private property <length> status-width:clamp(52px*s,48px,65px);
+    private property <length> waiting-width:clamp(64px*s,60px,74px);
     height:day-height + 68px*s;
     if root.item.day!="":Text {
         x:18px; y:0; height:root.day-height; width:parent.width - 26px; vertical-alignment:center;
@@ -133,11 +170,17 @@ export component ChatRow inherits Rectangle {
         summary := Text {
             x:12px; y:10px*root.s; height:21px*root.s;
             width:max(0px,parent.width - 24px - (row.pending ? root.status-width + 4px
+                : root.item.waiting ? root.waiting-width + 4px
                 : root.item.running || row.hot ? archive-area.width : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
-        if root.item.running && !row.pending && !row.show-archive && root.animate-running: RunningArc {
+        if root.item.waiting && !row.pending && !row.show-archive: WaitingBadge {
+            p:root.p; width:root.waiting-width;
+            x:parent.width - self.width - 9px;
+            y:summary.y + (summary.height - self.height)/2;
+        }
+        if root.item.running && !root.item.waiting && !row.pending && !row.show-archive && root.animate-running: RunningArc {
             width:root.ring-size; height:self.width; ink:root.p.accent;
             x:archive-area.x + (archive-area.width - self.width)/2;
             y:summary.y + (summary.height - self.height)/2;
@@ -160,7 +203,7 @@ export component ChatRow inherits Rectangle {
             enabled:!row.pending;
             mouse-cursor:pointer; accessible-role:button;
             accessible-label:root.item.title+" "+root.item.project+" "+root.item.clock;
-            accessible-description:root.archiving?"正在归档会话":root.item.running?"会话运行中":"";
+            accessible-description:root.archiving?"正在归档会话":root.item.waiting?"等待输入":root.item.running?"会话运行中":"";
             clicked=>{if !row.pending {root.open();}}
         }
         if row.pending: Rectangle {

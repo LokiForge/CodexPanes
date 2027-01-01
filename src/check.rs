@@ -1,7 +1,7 @@
 //! Offline smoke check for the production Slint panel. All pixels go to memory.
 use crate::{
     appearance::Theme,
-    catalog::{Catalog, Chat, Project},
+    catalog::{activity::Status, Catalog, Chat, Project},
     model::State,
     preferences::Preferences,
     Controller, Panel,
@@ -337,7 +337,10 @@ fn exercise(output: &Path) -> Check {
 
     // Change activity without replacing the model or changing selection.
     let publish = |revision, keys: &[&str]| {
-        let ids = keys.iter().map(|s| s.to_string()).collect();
+        let ids = keys
+            .iter()
+            .map(|s| (s.to_string(), Status::Running))
+            .collect();
         let mut c = app.borrow_mut();
         c.events
             .send(crate::Update::Activity(revision, Some(ids)))
@@ -345,6 +348,84 @@ fn exercise(output: &Path) -> Check {
         c.poll(&ui);
     };
     let rows = ui.get_sessions();
+    let notify = |items: &[(&str, Status)]| {
+        let data = items
+            .iter()
+            .map(|(id, status)| (id.to_string(), *status))
+            .collect();
+        let mut c = app.borrow_mut();
+        c.events
+            .send(crate::Update::Activity(0, Some(data)))
+            .unwrap();
+        c.poll(&ui);
+    };
+    let sibling = rows.row_data(13).ok_or("same project")?;
+    notify(&[
+        (first.key.as_str(), Status::Running),
+        (third.key.as_str(), Status::Waiting),
+        (sibling.key.as_str(), Status::Waiting),
+    ]);
+    require(
+        rows.iter().filter(|r| r.waiting && !r.running).count() == 2
+            && ui.get_folders().iter().filter(|p| p.waiting).count() == 1
+            && ui
+                .get_folders()
+                .iter()
+                .any(|p| p.key == project.key && p.waiting)
+            && ui.get_active_id() == first.key,
+        "project waiting badge is shared across matching chats",
+    )?;
+    preview(&window, output, "waiting.png")?;
+    action("fold", &studio.key);
+    require(
+        ui.get_folders()
+            .iter()
+            .any(|r| r.section && r.folded && r.waiting && r.key == studio.key),
+        "folded section preserves the question indicator",
+    )?;
+    notify(&[
+        (first.key.as_str(), Status::Waiting),
+        (third.key.as_str(), Status::Waiting),
+    ]);
+    {
+        let mut c = app.borrow_mut();
+        c.state.palette = theme.palette(false);
+        c.state.palette_to_ui(&ui);
+        c.state.projects(&ui);
+    }
+    ui.invoke_resize_pane(148.0);
+    preview(&window, output, "waiting-folded.png")?;
+    ui.invoke_resize_pane(0.0);
+    {
+        let mut c = app.borrow_mut();
+        c.state.palette = theme.palette(true);
+        c.state.palette_to_ui(&ui);
+    }
+    action("fold", &studio.key);
+    require(
+        ui.get_folders()
+            .iter()
+            .any(|r| r.key == project.key && r.waiting)
+            && !ui.get_folders().iter().any(|r| r.section && r.waiting)
+            && ui.get_sessions() == rows,
+        "unfolding restores the project badge without resetting conversations",
+    )?;
+    notify(&[
+        (third.key.as_str(), Status::Running),
+        (sibling.key.as_str(), Status::Waiting),
+    ]);
+    require(
+        ui.get_folders()
+            .iter()
+            .any(|p| p.key == project.key && p.waiting)
+            && rows.row_data(2).is_some_and(|r| r.running && !r.waiting),
+        "other question keeps the project waiting",
+    )?;
+    publish(0, &[]);
+    require(
+        !ui.get_folders().iter().any(|p| p.waiting) && !rows.iter().any(|r| r.waiting),
+        "last answer cleared both badges",
+    )?;
     let busy = [first.key.as_str(), third.key.as_str()];
     publish(0, &busy);
     require(
@@ -890,11 +971,11 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
                 "Follow setting, session opening and automatic workspace sync passed\n",
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
-                "Activity, motion, completion, scope isolation and sorting passed\n",
+                "Activity, question and project indicators, motion, completion, scope isolation and sorting passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar and project row actions in wide and narrow views passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty PNG previews\n"
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-two PNG previews\n"
             ))?;
             Ok(())
         }
