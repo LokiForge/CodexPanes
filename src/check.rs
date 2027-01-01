@@ -803,7 +803,10 @@ fn exercise(output: &Path) -> Check {
         version: semver::Version::new(2, 5, 0),
         digest: Some("a".repeat(64)),
     };
-    events.send(crate::Update::ReleaseChecked(Ok(Some(newest.clone()))))?;
+    use crate::updates::Check as ReleaseCheck;
+    events.send(crate::Update::ReleaseChecked(Ok(ReleaseCheck::Available(
+        newest.clone(),
+    ))))?;
     app.borrow_mut().poll(&ui);
     require(
         ui.get_update_available() && !ui.get_update_busy() && ui.get_update_label() == "更新并重启",
@@ -830,16 +833,28 @@ fn exercise(output: &Path) -> Check {
         "failed relaunch must return to the working pane with a manual update option",
     )?;
     action("dismiss", "");
-    events.send(crate::Update::ReleaseChecked(Ok(Some(
-        crate::updates::Release {
-            digest: None,
-            ..newest
-        },
+    let checked_at = std::time::Instant::now();
+    events.send(crate::Update::ReleaseChecked(Ok(
+        ReleaseCheck::PendingAsset,
+    )))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        !ui.get_update_available()
+            && ui.get_update_label().is_empty()
+            && ui.get_update_status() == "暂无可用更新"
+            && app.borrow().release.is_none()
+            && app.borrow().next_release_check >= checked_at + Duration::from_secs(300)
+            && app.borrow().next_release_check
+                <= std::time::Instant::now() + Duration::from_secs(300),
+        "missing package must clear the badge and action and schedule a recheck",
+    )?;
+    events.send(crate::Update::ReleaseChecked(Ok(ReleaseCheck::Available(
+        newest,
     ))))?;
     app.borrow_mut().poll(&ui);
     require(
-        ui.get_update_label() == "查看发布页",
-        "missing asset advertised as installable",
+        ui.get_update_available() && ui.get_update_label() == "更新并重启",
+        "the same version must be offered once its package is ready",
     )?;
     events.send(crate::Update::ReleaseChecked(Err(())))?;
     app.borrow_mut().poll(&ui);
@@ -850,7 +865,7 @@ fn exercise(output: &Path) -> Check {
             && ui.get_update_status().contains("失败"),
         "failed check must not leave a stale download action",
     )?;
-    events.send(crate::Update::ReleaseChecked(Ok(None)))?;
+    events.send(crate::Update::ReleaseChecked(Ok(ReleaseCheck::Current)))?;
     app.borrow_mut().poll(&ui);
     require(
         !ui.get_update_available() && ui.get_update_label().is_empty(),

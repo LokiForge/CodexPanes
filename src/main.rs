@@ -29,7 +29,7 @@ enum Update {
     Catalog(Result<catalog::Catalog, String>),
     Archived(String, Result<(), String>),
     ArchivePathChanged,
-    ReleaseChecked(Result<Option<updates::Release>, ()>),
+    ReleaseChecked(Result<updates::Check, ()>),
     ReleaseDownloaded(Result<updates::installer::Staged, &'static str>),
     Restarted(Result<(), &'static str>),
 }
@@ -134,36 +134,41 @@ impl Controller {
             let _ = events.send(Update::ReleaseChecked(updates::check()));
         });
     }
-    fn release_checked(&mut self, ui: &Panel, result: Result<Option<updates::Release>, ()>) {
+    fn release_checked(&mut self, ui: &Panel, result: Result<updates::Check, ()>) {
         ui.set_update_busy(false);
-        match result {
-            Ok(value) => {
-                self.release = value;
-                ui.set_update_available(self.release.is_some());
-                if let Some(release) = &mut self.release {
-                    let suffix = if self.native.is_some() && self.installed_image.is_none() {
-                        release.digest = None;
-                        "，请在发布页下载后手动替换"
-                    } else if release.digest.is_none() {
-                        "，请查看发布页确认安装包"
-                    } else {
-                        ""
-                    };
-                    ui.set_update_status(format!("发现新版本 {}{suffix}", release.version).into());
-                    ui.set_update_label(release.label().into());
+        self.release = match result {
+            Ok(updates::Check::Available(mut release)) => {
+                let suffix = if self.native.is_some() && self.installed_image.is_none() {
+                    release.digest = None;
+                    "，请在发布页下载后手动替换"
                 } else {
-                    ui.set_update_status("已是最新版本".into());
-                    ui.set_update_label("".into());
-                }
+                    ""
+                };
+                ui.set_update_status(format!("发现新版本 {}{suffix}", release.version).into());
+                Some(release)
+            }
+            Ok(updates::Check::PendingAsset) => {
+                self.next_release_check = Instant::now() + Duration::from_secs(5 * 60);
+                ui.set_update_status("暂无可用更新".into());
+                None
+            }
+            Ok(updates::Check::Current) => {
+                ui.set_update_status("已是最新版本".into());
+                None
             }
             Err(()) => {
-                self.release = None;
-                ui.set_update_available(false);
-                ui.set_update_label("".into());
                 ui.set_update_status("检查失败，请检查网络后重试。".into());
                 self.next_release_check = Instant::now() + Duration::from_secs(60 * 60);
+                None
             }
-        }
+        };
+        ui.set_update_available(self.release.is_some());
+        ui.set_update_label(
+            self.release
+                .as_ref()
+                .map_or("", updates::Release::label)
+                .into(),
+        );
     }
     fn install_release(&mut self, ui: &Panel) {
         if ui.get_update_busy() {

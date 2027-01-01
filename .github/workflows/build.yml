@@ -45,7 +45,7 @@ jobs:
           fi
           dmg=dist/CodexPanes-macOS-arm64.dmg
           export MACOSX_DEPLOYMENT_TARGET=13.0
-          cargo test --release --locked --target aarch64-apple-darwin updates::installer::package::tests
+          cargo test --release --locked --target aarch64-apple-darwin updates::
           PANES_TEST_MAC_PACKAGE="$PWD/$dmg" \
             cargo test --release --locked --target aarch64-apple-darwin \
               updates::installer::macos::tests::verify_apple_update_transaction -- --ignored --exact

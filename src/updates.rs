@@ -23,7 +23,26 @@ pub struct Release {
     pub digest: Option<String>,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Check {
+    Current,
+    PendingAsset,
+    Available(Release),
+}
+
 impl Release {
+    // A release tag can precede either platform's upload. Both the API and
+    // HTML paths must confirm this platform's asset before notifying the UI.
+    fn for_installed(self, installed: &Version) -> Check {
+        if self.version <= *installed {
+            Check::Current
+        } else if self.digest.is_none() {
+            Check::PendingAsset
+        } else {
+            Check::Available(self)
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         if self.digest.is_none() {
             return "查看发布页";
@@ -150,15 +169,15 @@ fn latest(client: &Client) -> Option<Release> {
     }
     let version = from_redirect(response.headers().get(LOCATION)?.to_str().ok()?)?;
     let url = format!("{RELEASES}/expanded_assets/v{version}");
-    let digest = metadata(client, &url)
-        .and_then(|bytes| page_digest(std::str::from_utf8(&bytes).ok()?, &version));
+    let bytes = metadata(client, &url)?;
+    let digest = page_digest(std::str::from_utf8(&bytes).ok()?, &version);
     Some(Release { version, digest })
 }
 
-pub fn check() -> Result<Option<Release>, ()> {
+pub fn check() -> Result<Check, ()> {
     let release = latest(&client()?).ok_or(())?;
     let installed = Version::parse(CURRENT).map_err(|_| ())?;
-    Ok((release.version > installed).then_some(release))
+    Ok(release.for_installed(&installed))
 }
 
 #[cfg(test)]
@@ -213,8 +232,43 @@ mod tests {
             data["assets"][0][k] = v;
             let release = from_api(data.to_string().as_bytes()).unwrap();
             assert!(release.digest.is_none());
-            assert_eq!(release.label(), "查看发布页");
+            assert_eq!(
+                release.for_installed(&Version::new(2, 9, 0)),
+                Check::PendingAsset
+            );
         }
+    }
+
+    #[test]
+    fn release_waits_for_the_local_platform_upload() {
+        let mut data = release();
+        let local = data["assets"][0].clone();
+        let other = if cfg!(windows) {
+            "CodexPanes-macOS-arm64.dmg"
+        } else {
+            "CodexPanes.exe"
+        };
+        let check = |data: &serde_json::Value, installed: Version| {
+            from_api(data.to_string().as_bytes())
+                .unwrap()
+                .for_installed(&installed)
+        };
+        let old = Version::new(2, 9, 0);
+        data["assets"] = json!([]);
+        assert_eq!(check(&data, old.clone()), Check::PendingAsset);
+        data["assets"] = json!([{
+            "name":other, "state":"uploaded", "size":1024,
+            "digest":format!("sha256:{}", "b".repeat(64)),
+            "browser_download_url":format!("{RELEASES}/download/v2.10.0/{other}")
+        }]);
+        assert_eq!(check(&data, old.clone()), Check::PendingAsset);
+        assert_eq!(check(&data, Version::new(2, 10, 0)), Check::Current);
+        assert_eq!(check(&data, Version::new(2, 11, 0)), Check::Current);
+        data["assets"].as_array_mut().unwrap().push(local);
+        let Check::Available(found) = check(&data, old) else {
+            panic!("ready package was hidden")
+        };
+        assert_eq!(found.digest, Some("a".repeat(64)));
     }
 
     #[test]
@@ -236,6 +290,18 @@ mod tests {
             page_digest(&format!("{link}{checksum}").replace(ASSET, "other.zip"), &v).is_none()
         );
         assert!(page_digest("Unknown layout", &v).is_none());
+        let via_page = |html: &str| {
+            Release {
+                version: v.clone(),
+                digest: page_digest(html, &v),
+            }
+            .for_installed(&Version::new(2, 4, 0))
+        };
+        assert_eq!(via_page(&format!("{link}</li>")), Check::PendingAsset);
+        assert!(matches!(
+            via_page(&format!("{link}{checksum}")),
+            Check::Available(_)
+        ));
     }
 
     #[test]
