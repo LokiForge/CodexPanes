@@ -1,0 +1,77 @@
+# 构建与验证
+
+[返回首页](../README.md) · [使用指南](usage.md) · [构建工作流](../.github/workflows/build.yml)
+
+Windows 与 macOS 共用 Rust 会话逻辑和 Slint 界面。请在仓库根目录运行以下命令，使用仓库提交的 [Cargo.lock](../Cargo.lock)。最低 Rust 版本为 1.95，详见 [Cargo.toml](../Cargo.toml)。
+
+## Windows x64
+
+安装 Rust 的 x64 MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。在 PowerShell 中运行以下命令。
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
+cargo test --release --locked
+.\Build.ps1
+```
+
+[Build.ps1](../Build.ps1) 从 `target/release` 复制程序到 `dist/CodexPanes.exe`。以上命令使用默认目标目录和工具链的宿主架构。若设置了自定义 Cargo 构建目标或输出目录，请先核对脚本实际读取的路径，避免打包到旧文件。
+
+[MSVC 链接配置](../.cargo/config.toml) 启用静态 CRT，SQLite 随程序编译。Windows 工作流还会检查 EXE 架构、运行库依赖和离屏交互。
+
+## macOS 13 及以上
+
+使用 Apple 芯片 Mac，安装 Xcode 命令行工具和 rustup。在原生 arm64 终端中运行以下命令。
+
+```sh
+rustup toolchain install stable-aarch64-apple-darwin --profile minimal
+export RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin
+bash macOS/build.sh
+```
+
+[打包脚本](../macOS/build.sh) 只构建 `aarch64-apple-darwin`，检查架构，生成图标并进行本机临时签名和签名验证。它不会启动应用或执行 Mac 界面测试。输出为 `dist/CodexPanes-macOS-arm64.zip`，包含 `CodexPanes.app` 和可离线阅读的 [Mac 说明](../macOS/README.md)。
+
+## 验证改动
+
+- **逻辑或界面**　运行 `cargo fmt --all --check` 和 `cargo test --release --locked`。测试覆盖工作区归属、分区、排序、任务状态、布局与归档边界。
+- **界面交互**　运行下面的离屏检查。它使用模拟项目和会话，验证筛选、切换、等待提示、折叠、归档交互和宽窄布局。检查结果为输出目录中的 `check.txt` 和 PNG 预览。模拟归档不会调用真实归档服务。
+- **窗口行为**　离屏检查不覆盖系统托盘、菜单栏、原生窗口定位或真实登录项。平台相关改动还需在对应系统验证。测试归档逻辑时使用隔离的临时会话，避免操作个人聊天。
+
+### Windows 离屏检查
+
+```powershell
+.\dist\CodexPanes.exe --check target/panes-check | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Check failed ($LASTEXITCODE)" }
+Get-Content -LiteralPath '.\target\panes-check\check.txt' -Encoding UTF8
+```
+
+### Mac 离屏检查
+
+在上面的构建命令执行完成后，可单独运行以下检查。
+
+```sh
+"${CARGO_TARGET_DIR:-target}/aarch64-apple-darwin/release/CodexPanes" --check target/panes-check
+cat target/panes-check/check.txt
+```
+
+## 代码与文档入口
+
+| 要改的内容 | 从这里开始 |
+| --- | --- |
+| 事件处理、刷新与窗口生命周期 | [src/main.rs](../src/main.rs) |
+| 分栏、行、图标与交互 | [ui/](../ui/) · [视图模型](../src/model.rs) |
+| 工作区、项目、筛选和会话状态 | [会话目录](../src/catalog.rs) · [任务状态](../src/catalog/activity.rs) |
+| 归档与恢复保护 | [归档调用](../src/archive.rs) · [写锁备份](../src/archive/locks.rs) · [路径校正](../src/catalog/archive_paths.rs) |
+| 主题、布局与偏好 | [外观](../src/appearance.rs) · [偏好](../src/preferences.rs) · [布局用例](../shared/layout-cases.json) |
+| 系统集成 | [平台适配](../src/platform/) · [Mac 桥接](../macOS/Bridge.m) · [构建配置](../build.rs) |
+| 首页示意图和界面预览 | [功能总览 SVG](images/overview.svg) · [模拟界面与检查](../src/check.rs) |
+
+[首页](../README.md) 使用一张可编辑的 SVG 说明完整布局。使用指南里的 `waiting.png`、`waiting-folded.png` 和 `archive-hover.png` 来自离屏检查。需要更新时，先核对同名预览，再将对应文件放入 [docs/images/](images/)。不要提交个人会话截图、索引、运行日志或整个检查输出目录。
+
+## 构建产物与发布
+
+[GitHub Actions](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml) 在推送到 `main`、提交拉取请求或手动触发时构建两个平台。成功后，`Windows-x64` 包含单个 EXE，`macOS-arm64` 包含 Mac 压缩包。工作流上传 Artifacts，不会自动创建 [GitHub Release](https://github.com/LokiForge/CodexPanes/releases)。
+
+发布新版本时，核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [macOS/Info.plist](../macOS/Info.plist) 的版本信息。Windows 下载链接依赖 Release 附件名 `CodexPanes.exe`。不要把构建产物提交到源码分支。
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

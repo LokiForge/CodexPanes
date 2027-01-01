@@ -1,21 +1,32 @@
-bin/
-obj/
-Delivery/
-dist/
-*.user
+# Build output and local packages
+/target/
+/dist/
+/out/
 *.zip
-.DS_Store
 *.dSYM/
 *.app/
+*.exe
+*.pdb
+
+# Local Codex data, preferences and ad hoc previews
 *.db*
 *.sqlite*
 *.jsonl
+*.panes-*.bak
 layout.json*
+*.png
+!docs/images/*.png
+
+# Developer tooling (keep the shared Windows CRT configuration)
+/.cargo/*
+!/.cargo/config.toml
+.DS_Store
+Thumbs.db
 .vs/
 .idea/
-*.png
-!docs/*.png
-/target/
-/out/
-.cargo/*
-!.cargo/config.toml
+
+# Earlier Windows builds
+/bin/
+/obj/
+/Delivery/
+*.user

@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1200" height="756" viewBox="0 0 1200 756" role="img" aria-labelledby="title desc">
+  <title id="title">Codex Panes 功能总览</title>
+  <desc id="desc">左侧为分区与项目，中间为带项目名、时间和任务状态的会话列表，右侧为原生对话。项目分区支持折叠和换色，工具栏提供新建、搜索、设置和收起。会话行展示项目名、时间、运行、等待输入和归档。所有项目和对话均为示例。</desc>
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#edf3ff"/><stop offset=".56" stop-color="#f9fbff"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="brand" x1=".8" y1="0" x2=".25" y2="1">
+      <stop stop-color="#2989ff"/><stop offset="1" stop-color="#2b3bc4"/>
+    </linearGradient>
+    <style>
+      text { font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC",sans-serif; fill:#162640; font-size:21px }
+      .word { font-size:42px; font-weight:700; letter-spacing:-1px }
+      .title { font-size:29px; font-weight:600 }
+      .platform { font-size:20px; fill:#536987; font-weight:500 }
+      .num { font-size:19px; font-weight:700; fill:#275de0 }
+      .label { font-weight:600; font-size:23px }
+      .ui { fill:#f4f4f6; font-size:21px }
+      .bold { font-weight:600 }
+      .muted { fill:#a8acb2; font-size:18px }
+      .day { fill:#aaaeb6; font-size:19px }
+      .date { fill:#acb0b7; font-size:18px; text-anchor:end }
+      .blue { fill:#92baff }
+      .gold { fill:#ffda62 }
+      .mint { fill:#6ad7c7 }
+      .count { font-size:18px; text-anchor:end }
+      .question { fill:#acd5ff; font-size:17px; font-weight:500; text-anchor:middle }
+
+
+
+
+
+      .glyph { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+    </style>
+    <!-- Shapes shared with the Slint toolbar and macOS application icon. -->
+    <g id="logo">
+      <rect width="64" height="64" rx="15" fill="url(#brand)"/>
+      <g stroke="white" fill="none" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round">
+        <rect x="11" y="15" width="42" height="34" rx="5.3"/>
+        <path d="M25 15v34m11-23 6 6-6 6"/>
+      </g>
+    </g>
+    <g id="folder" class="glyph"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"/></g>
+    <g id="new" class="glyph"><path d="M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-7M10 14l.6-3L18 3.5a2.1 2.1 0 0 1 3 3L13.5 14l-3.5.7Z"/></g>
+    <g id="search" class="glyph"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5.5 5.5"/></g>
+    <g id="gear" class="glyph">
+      <path d="M10 2h4l.7 2.7 1.8.8 2.4-1.2 2.6 3-1.3 2.3.7 1.6 2.1.8-1 3-2.5.5-1 1.6.7 2.5-3.1 1.8-1.9-1.7-2 .3-1.4 2.1-3.3-1 .2-2.7-1.6-1.1-2.5.4-1.7-3.2 2-1.8v-2L2 9l1.9-3.3 2.8.7L9 5Z"/>
+      <circle cx="12" cy="12" r="3.5"/>
+    </g>
+    <g id="archive" class="glyph"><path d="M3 4h18v4H3ZM5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/></g>
+
+    <g id="chat" class="glyph"><path d="M5 3.5h14q2 0 2 2v10q0 2-2 2H9L3 21V5.5q0-2 2-2Z"/></g>
+    <g id="down" class="glyph"><path stroke-width="2.6" d="m5 9 7 7 7-7"/></g>
+
+
+    <g id="wait"><rect width="89" height="31" rx="15.5" fill="#233448"/><text class="question" x="44.5" y="22">等待输入</text></g>
+  </defs>
+
+  <rect width="1200" height="756" rx="26" fill="url(#paper)"/>
+  <use xlink:href="#logo" x="40" y="34"/>
+  <text class="word" x="122" y="80">Codex Panes</text>
+  <path d="M403 47v38" stroke="#bdcce5" stroke-width="2"/>
+  <text class="title" x="428" y="77">功能总览</text>
+  <text class="platform" x="1160" y="74" text-anchor="end">Windows x64　/　macOS · Apple 芯片</text>
+
+  <!-- Column labels are outside the mock window. -->
+  <g transform="translate(37 151)">
+    <text class="num">01</text><text class="label" x="37">项目与分区</text>
+    <text class="num" x="256">02</text><text class="label" x="293">会话列表</text>
+    <text class="num" x="684">03</text><text class="label" x="721">原生对话</text>
+    <text class="platform" x="1126" text-anchor="end">界面示意 · 示例数据</text>
+  </g>
+
+  <rect x="37" y="185" width="1126" height="542" rx="23" fill="#132942" opacity=".08"/>
+  <rect x="36" y="177" width="1128" height="542" rx="22" fill="#111"/>
+  <path d="M292 177v542" stroke="#333" stroke-width="1.6"/>
+  <!-- Project pane -->
+  <g transform="translate(36 177)">
+    <text class="ui bold" x="23" y="44">全部</text>
+    <text class="muted" x="232" y="44" text-anchor="end">24</text>
+    <rect x="11" y="70" width="234" height="48" rx="12" fill="#352f1f"/>
+    <use xlink:href="#down" transform="translate(18 82)" color="#ffda62"/>
+    <text x="50" y="102" class="gold bold">已置顶</text>
+    <text x="231" y="101" class="gold count">2</text>
+    <path d="M29 118v86" stroke="#dbc065" stroke-width="2"/>
+    <text x="51" y="148" class="ui">星图客户端</text>
+    <text x="51" y="191" class="ui">设计系统</text>
+    <rect x="11" y="213" width="234" height="48" rx="12" fill="#212b3c"/>
+    <use xlink:href="#down" transform="translate(18 225)" color="#92baff"/>
+    <text x="50" y="245" class="blue bold">产品研发</text>
+    <text x="231" y="244" class="blue count">3</text>
+    <path d="M29 261v132" stroke="#6999e6" stroke-width="2"/>
+    <text x="51" y="294" class="ui">活动页面</text>
+    <use xlink:href="#wait" x="147" y="271"/>
+    <rect x="40" y="308" width="205" height="42" rx="9" fill="#222"/>
+    <text x="51" y="336" class="ui">工作台</text>
+    <use xlink:href="#new" x="210" y="316" color="#cbd0d6"/>
+    <text x="51" y="380" class="ui">文档中心</text>
+    <rect x="11" y="403" width="234" height="48" rx="12" fill="#1c3230"/>
+    <use xlink:href="#down" transform="translate(18 415) rotate(-90 12 12)" color="#6ad7c7"/>
+    <text x="50" y="435" class="mint bold">项目</text>
+    <text x="231" y="434" class="mint count">5</text>
+    <use xlink:href="#chat" x="17" y="474" color="#a8acb2"/>
+    <text x="51" y="495" class="ui">无项目</text>
+  </g>
+
+  <!-- Session pane: running, hover action, pending input and local times -->
+  <g transform="translate(292 177)">
+    <text x="24" y="44" class="ui bold">全部</text>
+    <text x="80" y="44" class="muted">24</text>
+    <g color="#e0e2e5">
+      <use xlink:href="#new" transform="translate(218 22) scale(1.12)"/>
+      <use xlink:href="#search" transform="translate(271 22) scale(1.12)"/>
+      <use xlink:href="#gear" transform="translate(324 22) scale(1.12)"/>
+      <path d="M381 36h20" stroke="#e0e2e5" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <text x="24" y="92" class="day">今天</text>
+    <rect x="12" y="108" width="404" height="88" rx="12" fill="#262626"/>
+    <rect x="12" y="130" width="5" height="44" rx="2.5" fill="#5ca1ff"/>
+    <text x="31" y="142" class="ui bold">切换页面时保留滚动位置</text>
+    <circle cx="385" cy="134" r="9" stroke="#274972" fill="none" stroke-width="3.5"/>
+    <path d="M376 134a9 9 0 1 1 15 6.7" fill="none" stroke="#439dfc" stroke-width="3.5" stroke-linecap="round"/>
+    <use xlink:href="#folder" transform="translate(31 158) scale(.86)" color="#ffda62"/>
+    <text x="61" y="175" class="muted">星图客户端</text><text x="396" y="175" class="date">17:42</text>
+    <rect x="12" y="205" width="404" height="87" rx="12" fill="#1d1d1d"/>
+    <text x="31" y="239" class="ui">统一深色模式的按钮配色</text>
+    <rect x="366" y="214" width="38" height="36" rx="9" fill="#373737"/>
+    <use xlink:href="#archive" x="373" y="220" color="#eee"/>
+    <use xlink:href="#folder" transform="translate(31 254) scale(.86)" color="#ffda62"/>
+    <text class="muted" x="61" y="271">设计系统</text><text class="date" x="396" y="271">16:17</text>
+    <text x="31" y="337" class="ui">优化移动端导航</text>
+    <use xlink:href="#wait" x="309" y="313"/>
+    <use xlink:href="#folder" transform="translate(31 352) scale(.86)" color="#92baff"/>
+    <text class="muted" x="61" y="369">活动页面</text><text class="date" x="396" y="369">14:52</text>
+    <text x="24" y="421" class="day">昨天</text>
+    <text x="31" y="468" class="ui">整理项目交付清单</text>
+    <use xlink:href="#folder" transform="translate(31 483) scale(.86)" color="#92baff"/>
+    <text class="muted" x="61" y="501">文档中心</text><text class="date" x="396" y="501">20:08</text>
+  </g>
+
+  <!-- Illustrative host window, outside the two panes -->
+  <g transform="translate(720 177)">
+    <path d="M0 0H422Q444 0 444 22V520Q444 542 422 542H0Z" fill="#1a1b1e"/>
+    <path d="M0 0v542M0 71h444" fill="none" stroke="#37393d" stroke-width="1.5"/>
+    <use xlink:href="#folder" x="26" y="24" color="#cfd3db"/>
+    <text class="ui bold" x="61" y="44">星图客户端</text>
+    <g fill="#bfc4cd"><circle cx="392" cy="36" r="2.4"/><circle cx="401" cy="36" r="2.4"/><circle cx="410" cy="36" r="2.4"/></g>
+    <rect x="80" y="105" width="335" height="62" rx="20" fill="#303238"/>
+    <text class="ui" x="101" y="144">切换页面时保留列表位置。</text>
+    <text class="ui" x="29" y="222">我会分别保存每个项目的滚动位置，</text>
+    <text class="ui" x="29" y="257">切换回来时恢复到上次浏览的地方。</text>
+    <rect x="29" y="289" width="386" height="83" rx="12" stroke="#40444b" fill="#212327"/>
+    <g class="glyph" color="#b7c1d0" transform="translate(45 309) scale(.95)">
+      <path d="M5 2h10l5 5v15H5zM14 2v6h6M9 13h7M9 17h5"/>
+    </g>
+    <text class="ui" x="81" y="328">ProjectList.tsx</text>
+    <text class="muted" x="81" y="354">已编辑</text>
+    <text x="310" y="336" class="mint">+12</text><text x="364" y="336" style="fill:#ffa590">−3</text>
+    <text class="muted" x="29" y="413">正在运行测试…</text>
+    <rect x="24" y="439" width="396" height="77" rx="22" fill="#26282d" stroke="#494b52"/>
+    <path d="M45 478h18m-9-9v18" stroke="#c2c5ca" stroke-width="2.3" stroke-linecap="round"/>
+    <text x="86" y="485" class="muted">补充说明</text>
+    <circle cx="381" cy="478" r="21" fill="#f0f2f5"/><rect x="373" y="470" width="16" height="16" rx="3" fill="#232428"/>
+  </g>
+</svg>
