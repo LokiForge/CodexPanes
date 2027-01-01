@@ -28,6 +28,7 @@ enum Update {
     Activity(u64, Option<HashSet<String>>),
     Catalog(Result<catalog::Catalog, String>),
     Archived(String, Result<(), String>),
+    ArchivePathChanged,
 }
 
 struct Controller {
@@ -49,6 +50,9 @@ struct Controller {
     pending_catalog: bool,
     discard_catalog: bool,
     archive_click: Option<Instant>,
+    archive_worker: Option<std::thread::JoinHandle<()>>,
+    archive_checks: archive::ArchiveChecks,
+    next_archive_check: Instant,
     next_host: Instant,
     next_login_check: Instant,
     error: bool,
@@ -75,6 +79,9 @@ impl Controller {
             pending_catalog: false,
             discard_catalog: false,
             archive_click: None,
+            archive_worker: None,
+            archive_checks: archive::ArchiveChecks::default(),
+            next_archive_check: Instant::now(),
             next_host: Instant::now(),
             next_login_check: Instant::now(),
             dirty: None,
@@ -105,6 +112,9 @@ impl Controller {
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Update::ArchivePathChanged => {
+                    ui.set_notice("会话已归档，但原窗口又写入了旧路径，可能无法取消归档。".into());
+                }
                 Update::Archived(id, result) => {
                     if ui.get_archiving_id() != id.as_str() {
                         continue;
@@ -228,6 +238,18 @@ impl Controller {
     fn tick(&mut self, ui: &Panel) {
         self.poll(ui);
         let now = Instant::now();
+        if now >= self.next_archive_check {
+            self.next_archive_check = now + Duration::from_secs(2);
+            if self.archive_checks.pending() {
+                let checks = self.archive_checks.clone();
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    if checks.changed_path() {
+                        let _ = events.send(Update::ArchivePathChanged);
+                    }
+                });
+            }
+        }
         if self
             .dirty
             .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))
@@ -371,10 +393,11 @@ impl Controller {
         };
         let id = target.id.clone();
         let events = self.events.clone();
-        std::thread::spawn(move || {
-            let result = archive::run(&cli, target);
+        let checks = self.archive_checks.clone();
+        self.archive_worker = Some(std::thread::spawn(move || {
+            let result = archive::run(&cli, target, &checks);
             let _ = events.send(Update::Archived(id, result));
-        });
+        }));
     }
 
     fn action(&mut self, ui: &Panel, kind: &str, id: &str) {
@@ -626,7 +649,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ctrl.borrow_mut().tick(&u);
         }
     });
-    slint::run_event_loop()?;
+    let loop_result = slint::run_event_loop();
+    // A normal exit must not abandon a pending archive's rollback.
+    if let Some(worker) = app.borrow_mut().archive_worker.take() {
+        let _ = worker.join();
+    }
+    app.borrow().archive_checks.changed_path();
+    loop_result?;
     if !ready.get() {
         return Err("No native window handle after winit initialization".into());
     }

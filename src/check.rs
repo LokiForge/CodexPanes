@@ -426,21 +426,35 @@ fn exercise(output: &Path) -> Check {
         "failed archive keeps the row and reports the error",
     )?;
     action("dismiss", "");
+    // A running row swaps its spinner for the action in the same spot.
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(453., 239.),
+    });
+    preview(&window, output, "archive-running.png")?;
+    let hovered = frame(&window)?;
+    clock.set(580);
+    let advanced = frame(&window)?;
+    let row_pixels = 218 * 480 * 3..260 * 480 * 3;
+    require(
+        hovered.as_bytes()[row_pixels.clone()] == advanced.as_bytes()[row_pixels],
+        "running indicator still animating behind the archive action",
+    )?;
+    click(&window, 453., 239.);
     click(&window, 453., 103.);
     require(
-        ui.get_archiving_id().is_empty() && ui.get_active_id() == first.key,
-        "no archive action on a running conversation",
+        ui.get_archiving_id() == third.key && ui.get_active_id() == first.key,
+        "one click archives the running row without opening it or accepting a second target",
     )?;
-    publish(
-        0,
-        &[first.key.as_str(), second.key.as_str(), third.key.as_str()],
-    );
-    action("archive", &second.key);
+    events.send(crate::Update::Archived(
+        third.key.to_string(),
+        Err("模拟失败".into()),
+    ))?;
+    app.borrow_mut().poll(&ui);
+    action("dismiss", "");
     require(
-        ui.get_archiving_id().is_empty(),
-        "running conversation cannot be archived",
+        ui.get_archiving_id().is_empty() && rows.row_data(2).is_some_and(|r| r.running),
+        "failed archive must preserve activity on the running row",
     )?;
-    publish(0, &busy);
     let layout = (ui.get_chat_left(), ui.get_chat_top());
     require(
         layout.0 == ui.get_left() + 1. && layout.1 == 52.,
@@ -825,6 +839,14 @@ fn exercise(output: &Path) -> Check {
     )?;
     action("all", "");
     ui.set_active_id(second.key.clone());
+    let revision = app.borrow().catalog_revision;
+    publish(revision, &[second.key.as_str()]);
+    require(
+        ui.get_sessions()
+            .iter()
+            .any(|r| r.key == second.key && r.running),
+        "running archive success fixture",
+    )?;
     action("archive", &second.key);
     events.send(crate::Update::Archived(second.key.to_string(), Ok(())))?;
     app.borrow_mut().poll(&ui);
@@ -871,8 +893,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Activity, motion, completion, scope isolation and sorting passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar and project row actions in wide and narrow views passed\n",
-                "One-click archive, duplicate guard, active guard, failure and success passed\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, nineteen PNG previews\n"
+                "Idle and running one-click archive, duplicate guard, failure and success passed\n",
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty PNG previews\n"
             ))?;
             Ok(())
         }

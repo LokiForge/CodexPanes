@@ -583,10 +583,11 @@ dependencies = [
 
 [[package]]
 name = "codex-panes"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "cc",
  "chrono",
+ "libc",
  "percent-encoding",
  "png",
  "raw-window-handle",
@@ -595,6 +596,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "tempfile",
  "uuid",
  "windows",
  "windows-sys 0.61.2",

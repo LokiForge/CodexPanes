@@ -1,4 +1,5 @@
-//! Local desktop metadata only. No credentials, rollout files or message bodies.
+//! Local desktop metadata only. No credentials or message bodies. The sole
+//! index mutation is a verified stale path repair after a user archive.
 use rusqlite::{params_from_iter, Connection, OpenFlags, Result as SqlResult};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -8,6 +9,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub mod activity;
+pub(crate) mod archive_paths;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Catalog {
@@ -54,9 +56,9 @@ fn state_file(home: &Path) -> PathBuf {
 
 // Confirm membership immediately before asking the client to archive. The
 // native operation also visits spawned threads, which are hidden in the pane.
-pub(crate) fn archive_ready(target: &Chat) -> Result<(), &'static str> {
+pub(crate) fn archive_targets(target: &Chat) -> Result<Vec<Uuid>, &'static str> {
     const CHANGED: &str = "会话或工作区已变化，请刷新后重试。";
-    const UNKNOWN: &str = "无法确认任务状态，请稍后重试。";
+    const UNKNOWN: &str = "无法确认关联会话的归属，未提交归档。";
     if valid_id(&target.id).as_deref() != Some(target.id.as_str()) {
         return Err(CHANGED);
     }
@@ -65,11 +67,7 @@ pub(crate) fn archive_ready(target: &Chat) -> Result<(), &'static str> {
     // Resolve the current rollout in the freshly scoped catalog by stable ID.
     let target = visible.archive_member(&target.id).ok_or(CHANGED)?;
     let db = open(&state_file(&home().ok_or(CHANGED)?), 250).map_err(|_| UNKNOWN)?;
-    let keys = archive_keys(&db, target).map_err(|_| UNKNOWN)?;
-    if !activity::read(&keys).ok_or(UNKNOWN)?.is_empty() {
-        return Err("会话或子任务正在运行，结束后才能归档。");
-    }
-    Ok(())
+    archive_tree(&db, &target.id).map_err(|_| UNKNOWN)
 }
 
 impl Catalog {
@@ -81,14 +79,18 @@ impl Catalog {
     }
 }
 
-fn archive_keys(db: &Connection, target: &Chat) -> SqlResult<activity::Keys> {
-    let key = target
-        .history_id
-        .clone()
-        .ok_or(rusqlite::Error::InvalidQuery)?;
-    let mut keys = vec![(target.id.clone(), key)];
+// The CLI locks all spawned descendants, including those already archived.
+// Never enumerate lock files or use an arbitrary ID from a spawn edge as a path.
+fn archive_tree(db: &Connection, root: &str) -> SqlResult<Vec<Uuid>> {
+    let parse = |s: &str| {
+        Uuid::parse_str(s)
+            .ok()
+            .filter(|id| !id.is_nil() && id.to_string() == s)
+            .ok_or(rusqlite::Error::InvalidQuery)
+    };
+    let mut ids = vec![parse(root)?];
     if !columns(db, "thread_spawn_edges")?.contains("parent_thread_id") {
-        return Ok(keys);
+        return Ok(ids);
     }
     let mut stmt = db.prepare(
         "WITH RECURSIVE children(id) AS (
@@ -96,25 +98,44 @@ fn archive_keys(db: &Connection, target: &Chat) -> SqlResult<activity::Keys> {
              UNION
              SELECT e.child_thread_id FROM thread_spawn_edges e JOIN children c ON c.id=e.parent_thread_id
          )
-         SELECT t.id,t.rollout_path FROM threads t JOIN children c ON c.id=t.id
-         WHERE t.archived=0 AND t.id<>?1"
+         SELECT t.id FROM threads t JOIN children c ON c.id=t.id
+         JOIN threads root ON root.id=?1
+         WHERE t.id<>?1 AND t.creator_account_id=root.creator_account_id
+           AND t.creator_user_id=root.creator_user_id"
     )?;
-    let mut rows = stmt.query([&target.id])?;
+    let mut rows = stmt.query([root])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let history = activity::history_id(&id, row.get_ref(1)?.as_str().ok())
-            .ok_or(rusqlite::Error::InvalidQuery)?;
-        keys.push((id, history));
+        ids.push(parse(&id)?);
     }
-    Ok(keys)
+    Ok(ids)
 }
 
-pub(crate) fn archived(id: &str) -> Option<bool> {
-    let db = open(&state_file(&home()?), 250).ok()?;
-    db.query_row("SELECT archived FROM threads WHERE id=?1", [id], |r| {
-        r.get(0)
-    })
-    .ok()
+pub(crate) fn archived_paths(
+    ids: impl Iterator<Item = Uuid>,
+) -> Option<HashMap<Uuid, archive_paths::Location>> {
+    let mut db = open(&state_file(&home()?), 250).ok()?;
+    let tx = db.transaction().ok()?;
+    let mut stmt = tx
+        .prepare("SELECT rollout_path,archived_at FROM threads WHERE id=?1 AND archived=1")
+        .ok()?;
+    let mut archived = HashMap::new();
+    use rusqlite::OptionalExtension;
+    for id in ids {
+        if let Some(path) = stmt
+            .query_row([id.to_string()], |r| {
+                Ok(archive_paths::Location {
+                    path: PathBuf::from(r.get::<_, String>(0)?),
+                    at: r.get(1)?,
+                })
+            })
+            .optional()
+            .ok()?
+        {
+            archived.insert(id, path);
+        }
+    }
+    Some(archived)
 }
 
 fn open(path: &Path, timeout_ms: u64) -> SqlResult<Connection> {
@@ -907,33 +928,33 @@ mod tests {
     #[test]
     fn archive_checks_only_the_selected_tree_and_handles_duplicate_edges() -> SqlResult<()> {
         let db = Connection::open_in_memory()?;
+        let ids = (1..=6).map(Uuid::from_u128).collect::<Vec<_>>();
         db.execute_batch(
-            "CREATE TABLE threads(id TEXT,rollout_path TEXT, archived INTEGER);
-            CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT);
-            INSERT INTO threads VALUES ('parent',NULL,0),('child',NULL,0),
-              ('grandchild',NULL,0),('archived',NULL,1),('other',NULL,0);
-            INSERT INTO thread_spawn_edges VALUES ('parent','child'),('parent','child'),
-              ('child','grandchild'),('child','archived'),('grandchild','child');
-            PRAGMA query_only=ON;",
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, creator_account_id TEXT, creator_user_id TEXT, archived INTEGER);
+            CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT);",
         )?;
-        let mut target = Chat {
-            id: "parent".into(),
-            history_id: Some("reverted".into()),
-            ..Chat::default()
-        };
-        let mut keys = archive_keys(&db, &target)?;
-        keys.sort();
-        assert_eq!(
-            keys,
-            vec![
-                ("child".into(), "child".into()),
-                ("grandchild".into(), "grandchild".into()),
-                ("parent".into(), "reverted".into())
-            ]
-        );
-        target.history_id = None;
-        assert!(archive_keys(&db, &target).is_err());
-        assert!(archive_ready(&target).is_err());
+        for (i, id) in ids.iter().enumerate() {
+            db.execute(
+                "INSERT INTO threads VALUES (?1,?2,'user',?3)",
+                rusqlite::params![
+                    id.to_string(),
+                    if i == 5 { "other" } else { "account" },
+                    i == 3
+                ],
+            )?;
+        }
+        for (a, b) in [(0, 1), (0, 1), (1, 2), (1, 3), (2, 1), (0, 5)] {
+            db.execute(
+                "INSERT INTO thread_spawn_edges VALUES(?1,?2)",
+                [ids[a].to_string(), ids[b].to_string()],
+            )?;
+        }
+        db.execute_batch("PRAGMA query_only=ON;")?;
+        let mut tree = archive_tree(&db, &ids[0].to_string())?;
+        tree.sort();
+        assert_eq!(tree, ids[..4]);
+        assert!(archive_tree(&db, "../escape").is_err());
+        assert!(archive_targets(&Chat::default()).is_err());
         Ok(())
     }
 

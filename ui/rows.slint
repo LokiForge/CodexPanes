@@ -123,8 +123,8 @@ export component ChatRow inherits Rectangle {
     row := Rectangle {
         x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
         property <bool> pending:root.archiving;
-        property <bool> busy:root.item.running || pending;
         property <bool> hot:touch.has-hover || archive-area.has-hover;
+        property <bool> show-archive:hot && !pending;
         border-radius:8px; background:root.selected?root.p.selected:hot?root.p.hover:transparent;
         if root.selected: Rectangle {
             x:0; y:(parent.height - self.height)/2; width:3px; height:32px*root.s;
@@ -133,13 +133,13 @@ export component ChatRow inherits Rectangle {
         summary := Text {
             x:12px; y:10px*root.s; height:21px*root.s;
             width:max(0px,parent.width - 24px - (row.pending ? root.status-width + 4px
-                : root.item.running ? root.ring-size + 7px : row.hot ? archive-area.width : 0px));
+                : root.item.running || row.hot ? archive-area.width : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
-        if root.item.running && !row.pending && root.animate-running: RunningArc {
+        if root.item.running && !row.pending && !row.show-archive && root.animate-running: RunningArc {
             width:root.ring-size; height:self.width; ink:root.p.accent;
-            x:parent.width - self.width - 12px;
+            x:archive-area.x + (archive-area.width - self.width)/2;
             y:summary.y + (summary.height - self.height)/2;
         }
         Icon {
@@ -179,15 +179,15 @@ export component ChatRow inherits Rectangle {
         // Keep the hit target above the row even when entering from the right.
         // Only the glyph depends on hover, so the first click never falls through.
         archive-area := TouchArea {
-            visible:!row.busy; enabled:!row.busy;
+            visible:!row.pending; enabled:!row.pending;
             width:clamp(26px*root.s,22px,30px); height:self.width;
             x:parent.width - self.width - 6px;
             y:summary.y + (summary.height - self.height)/2;
             mouse-cursor:root.archive-pending ? default : pointer; accessible-role:button;
             accessible-label:"归档会话「"+root.item.title+"」";
-            accessible-action-default=>{if !row.busy && !root.archive-pending {root.archive();}}
-            clicked=>{if !row.busy && !root.archive-pending {root.archive();}}
-            if row.hot: Rectangle {
+            accessible-action-default=>{if !row.pending && !root.archive-pending {root.archive();}}
+            clicked=>{if !row.pending && !root.archive-pending {root.archive();}}
+            if row.show-archive: Rectangle {
                 border-radius:6px;
                 opacity:root.archive-pending ? 0.38 : 1;
                 background:archive-area.pressed ? root.p.ink.with-alpha(0.16)
