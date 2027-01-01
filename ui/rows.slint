@@ -40,18 +40,13 @@ export component ProjectRow inherits Rectangle {
             kind:root.item.folded?"next":"down"; ink:root.title-color;
         }
         Text {
-            x:collapse.width; width:max(0px,parent.width - self.x - (root.tight ? 6px : 29px)
-                - (root.item.waiting ? (root.tight ? 23px : 30px) : 0px));
+            x:collapse.width; width:max(0px,parent.width - self.x - (root.item.waiting ? 29px : 6px));
             text:root.item.label; overflow:elide; vertical-alignment:center;
             font-size:(root.tight?13px:14px) * root.s; font-weight:600; color:root.title-color;
         }
         if root.item.waiting: WaitingBadge {
             p:root.p; compact:true; width:20px;
-            x:parent.width - self.width - (root.tight ? 5px : 35px); y:(parent.height - self.height)/2;
-        }
-        if !root.tight: Text {
-            x:parent.width - 35px; width:26px; text:"\{root.item.project-count}"; horizontal-alignment:right; vertical-alignment:center;
-            font-size:max(10px,12px*root.s); color:root.title-color;
+            x:parent.width - self.width - 5px; y:(parent.height - self.height)/2;
         }
         collapse := TouchArea {
             x:0px; width:(root.tight?22px:26px)*root.s; mouse-cursor:pointer;
@@ -75,7 +70,7 @@ export component ProjectRow inherits Rectangle {
             y:1px; height:parent.height - 2px; border-radius:8px;
             background:hot?root.p.hover:transparent;
             property <bool> hot: click-area.has-hover || edit-area.has-hover;
-            property <bool> show-edit:hot && root.item.key!="";
+            property <bool> show-edit:hot;
             property <bool> compact-badge:self.width < title.x + natural.preferred-width + root.waiting-width + 13px;
             property <length> badge-width:compact-badge ? 20px : root.waiting-width;
             property <length> title-inset:root.item.waiting ? badge-width + 9px : show-edit ? 27px : 6px;
@@ -102,13 +97,13 @@ export component ProjectRow inherits Rectangle {
                 clicked=>{root.act("project",root.item.key);}
             }
             edit-area := TouchArea {
-                enabled:root.item.key!=""; x:parent.width - self.width; width:26px; mouse-cursor:pointer;
-                accessible-role:button; accessible-label:"在"+root.item.label+"中新建会话";
+                x:parent.width - self.width; width:26px; mouse-cursor:pointer;
+                accessible-role:button; accessible-label:root.item.key==""?"新建独立会话":"在"+root.item.label+"中新建会话";
                 if body.show-edit:Icon {
                     x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
                     width:16px; height:16px; kind:"new"; ink:edit-area.has-hover?root.p.ink:root.p.sub;
                 }
-                clicked=>{root.act("new",root.item.key);}
+                clicked=>{root.act(root.item.key==""?"new-standalone":"new",root.item.key);}
             }
         }
     }

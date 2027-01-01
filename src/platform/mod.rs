@@ -15,6 +15,59 @@ pub use macos::{old_preferences, Native};
 )))]
 compile_error!("Codex Panes supports Windows and Apple Silicon macOS.");
 
+// Use only the client's known standalone command. Never replay arbitrary
+// keys from a custom keymap or invoke a reassigned shortcut.
+pub fn check_standalone_binding() -> Result<(), &'static str> {
+    const UNAVAILABLE: &str = "无法确认独立会话的按键设置。请在原生窗口中选择「新建独立会话」。";
+    let path = crate::catalog::home()
+        .ok_or(UNAVAILABLE)?
+        .join("keybindings.json");
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(text) if standalone_binding_available(&text, cfg!(target_os = "macos")) => Ok(()),
+        _ => Err(UNAVAILABLE),
+    }
+}
+
+fn standalone_binding_available(text: &str, mac: bool) -> bool {
+    if text.trim().is_empty() {
+        return true;
+    }
+    #[derive(serde::Deserialize)]
+    struct Binding {
+        command: String,
+        key: Option<String>,
+    }
+    let Ok(bindings) = serde_json::from_str::<Vec<Binding>>(text) else {
+        return false;
+    };
+    bindings.iter().all(|b| {
+        let native = b.command == "newProjectlessTask";
+        let Some(key) = &b.key else { return !native };
+        let lower = key.to_ascii_lowercase();
+        let mut chords = lower.split_whitespace();
+        let mut mods = chords
+            .next()
+            .unwrap_or_default()
+            .split('+')
+            .map(|part| match part {
+                "cmdorctrl" | "commandorcontrol" => "primary",
+                "cmd" | "command" | "meta" | "super" if mac => "primary",
+                "ctrl" | "control" if !mac => "primary",
+                "option" => "alt",
+                other => other,
+            })
+            .collect::<Vec<_>>();
+        mods.sort_unstable();
+        let default = mods == ["alt", "o", "primary"];
+        if native {
+            default && chords.next().is_none()
+        } else {
+            !default
+        }
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     pub x: i32,
@@ -115,6 +168,37 @@ pub fn columns(width: f64, scale: f64, ratio: f64, drag: f64) -> (bool, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standalone_command_does_not_trigger_a_reassigned_binding() {
+        for mac in [false, true] {
+            assert!(standalone_binding_available("[]", mac));
+            assert!(standalone_binding_available(
+                r#"[{"command":"newProjectlessTask","key":"CmdOrCtrl+Alt+O"}]"#,
+                mac
+            ));
+            assert!(standalone_binding_available(
+                r#"[{"command":"newThread","key":"CmdOrCtrl+N"}]"#,
+                mac
+            ));
+            for blocked in [
+                r#"[{"command":"newProjectlessTask","key":null}]"#,
+                r#"[{"command":"newProjectlessTask","key":"Alt+T"}]"#,
+                r#"[{"command":"another","key":"Alt+CmdOrCtrl+O"}]"#,
+                "{invalid",
+            ] {
+                assert!(!standalone_binding_available(blocked, mac));
+            }
+        }
+        assert!(!standalone_binding_available(
+            r#"[{"command":"other","key":"Control+Alt+o"}]"#,
+            false
+        ));
+        assert!(!standalone_binding_available(
+            r#"[{"command":"other","key":"Option+Command+O"}]"#,
+            true
+        ));
+    }
+
     #[test]
     fn mac_layout_cases() {
         let cases: Vec<serde_json::Value> =

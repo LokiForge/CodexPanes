@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
 #import <Security/Security.h>
@@ -438,6 +439,7 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
 - (BOOL)material:(BOOL)enabled dark:(BOOL)dark;
 - (void)place:(CPRect)rect;
 - (void)hide;
+- (BOOL)requestStandalone;
 - (BOOL)open:(NSString *)link;
 - (NSString *)archiveCLI;
 - (uint8_t)takeAction;
@@ -454,6 +456,8 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
     NSRunningApplication *_host;
     NSTimeInterval _nextLookup;
     CGWindowID _windowID;
+    CGWindowID _standaloneWindow;
+    NSTimeInterval _standaloneDeadline;
     CPSidebarReader *_reader;
     CPMeasurement _measurement;
     BOOL _pending, _trusted, _covered;
@@ -492,9 +496,58 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
     _nextRead = 0;
 }
 
+// The native "New standalone chat" command sets activeProject to null. A
+// plain /new link can instead inherit the last project. Send only the native
+// command to this client, never a global event or a new shortcut registration.
+- (BOOL)postStandalone {
+    NSRunningApplication *host = _host;
+    pid_t pid = host.processIdentifier;
+    CGRect frame;
+    if (!_configured.visible || _covered || _measurement.kind == CPHidden ||
+        pid <= 0 || _windowID == kCGNullWindowID || CPVisibleWindow(host, &frame) != _windowID ||
+        !CGPreflightPostEventAccess() || host.terminated ||
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return NO;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_O, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_O, false);
+    BOOL ready = down && up;
+    if (ready) {
+        CGEventFlags flags = kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate;
+        CGEventSetFlags(down, flags);
+        CGEventSetFlags(up, flags);
+        CGEventPostToPid(pid, down);
+        CGEventPostToPid(pid, up);
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return ready;
+}
+
+- (BOOL)requestStandalone {
+    _standaloneWindow = kCGNullWindowID;
+    if (!NSThread.isMainThread || !_host || _host.terminated || !_configured.visible ||
+        _windowID == kCGNullWindowID || _covered || _measurement.kind == CPHidden) return NO;
+    pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    if (front == _host.processIdentifier) return [self postStandalone];
+    CGRect frame;
+    if (front != getpid() || CPVisibleWindow(_host, &frame) != _windowID ||
+        ![_host activateWithOptions:0] || !CGPreflightPostEventAccess()) return NO;
+    // Activation can complete on a later turn of the AppKit event loop.
+    // Reuse the panel's existing poll, without blocking or spinning the loop.
+    _standaloneWindow = _windowID;
+    _standaloneDeadline = CPNow() + 0.35;
+    return YES;
+}
+
 - (uint8_t)takeAction {
     uint8_t result = _action;
     _action = 0;
+    if (_standaloneWindow != kCGNullWindowID) {
+        BOOL valid = _standaloneWindow == _windowID && CPNow() < _standaloneDeadline;
+        if (!result && valid && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid())
+            return 0;
+        _standaloneWindow = kCGNullWindowID;
+        if (!result && (!valid || ![self postStandalone])) return 5;
+    }
     return result;
 }
 
@@ -654,6 +707,7 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
 }
 
 - (void)hide {
+    _standaloneWindow = kCGNullWindowID;
     NSWindow *window = _view.window;
     _status.button.toolTip = @"Codex Panes · 等待 ChatGPT";
     if (window.visible) [window orderOut:nil];
@@ -704,6 +758,7 @@ static CGImageRef CPSoftwareImage(CALayer *layer) {
 }
 
 - (BOOL)open:(NSString *)link {
+    _standaloneWindow = kCGNullWindowID;
     if (!link) return NO;
     NSURLComponents *parts = [NSURLComponents componentsWithString:link];
     if (![parts.scheme isEqualToString:@"codex"] || ![parts.host isEqualToString:@"threads"] ||
@@ -765,6 +820,10 @@ void cp_macos_place(void *context, CPRect rect) {
 
 void cp_macos_hide(void *context) {
     @autoreleasepool { [(__bridge CPPaneBridge *)context hide]; }
+}
+
+uint8_t cp_macos_new_standalone(void *context) {
+    @autoreleasepool { return [(__bridge CPPaneBridge *)context requestStandalone]; }
 }
 
 uint8_t cp_macos_open(void *context, const char *url) {

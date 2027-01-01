@@ -34,6 +34,7 @@ extern "C" {
     fn cp_macos_material(owner: *mut c_void, enabled: u8, dark: u8) -> u8;
     fn cp_macos_place(owner: *mut c_void, rect: Rect);
     fn cp_macos_hide(owner: *mut c_void);
+    fn cp_macos_new_standalone(owner: *mut c_void) -> u8;
     fn cp_macos_open(owner: *mut c_void, url: *const c_char) -> u8;
     fn cp_macos_open_update(url: *const c_char) -> u8;
     fn cp_macos_archive_cli(owner: *mut c_void, buffer: *mut c_char, capacity: usize) -> u8;
@@ -111,6 +112,16 @@ impl Native {
 
     pub fn hide(&mut self) {
         unsafe { cp_macos_hide(self.owner) }
+    }
+
+    pub const STANDALONE_HINT: &'static str = "请在原生窗口按 ⌘⌥O 新建独立会话。";
+
+    pub fn new_standalone(&self) -> Result<(), &'static str> {
+        // A delayed activation failure is reported through action() on the next ticks.
+        if unsafe { cp_macos_new_standalone(self.owner) } == 0 {
+            return Err(Self::STANDALONE_HINT);
+        }
+        Ok(())
     }
 
     pub fn open(&self, url: &str) -> bool {

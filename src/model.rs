@@ -25,6 +25,13 @@ pub enum Filter {
     Section(String),
     Project(String),
 }
+
+#[derive(Debug, PartialEq)]
+pub enum Destination {
+    Link(String),
+    Standalone,
+}
+
 impl Filter {
     fn accepts(&self, project: &Project) -> bool {
         match self {
@@ -297,7 +304,6 @@ impl State {
                     label: header.section_name.as_str().into(),
                     section: true,
                     waiting: folded && group.iter().any(|p| waiting.contains(p.id.as_str())),
-                    project_count: group.len() as i32,
                     ..base.clone()
                 });
             }
@@ -313,7 +319,6 @@ impl State {
             }
         }
         ui.set_folders(model(list));
-        ui.set_total(self.catalog.chats.len() as i32);
     }
     pub fn conversations(&self, ui: &Panel) {
         // The title follows the catalog, even when the project is folded away.
@@ -390,7 +395,7 @@ impl State {
         }
         self.catalog.chats.iter().find(|chat| chat.id == id)
     }
-    pub fn link(&self, kind: &str, key: &str) -> Result<String, &'static str> {
+    pub fn destination(&self, kind: &str, key: &str) -> Result<Destination, &'static str> {
         if kind == "chat" {
             if !self.catalog.chats.iter().any(|row| row.id == key) {
                 return Err("会话已移除，列表会自动刷新。");
@@ -399,14 +404,18 @@ impl State {
             if id.is_nil() {
                 return Err("会话编号无效。");
             }
-            return Ok(format!("codex://threads/{id}"));
+            return Ok(Destination::Link(format!("codex://threads/{id}")));
         }
-        // A row uses its own folder. The toolbar opens the native new-chat
-        // screen when no folder is selected.
+        // A bare new-thread link can inherit the client's previous project.
+        // The explicit projectless row must also override any current filter.
+        if kind == "new-standalone" {
+            return Ok(Destination::Standalone);
+        }
         let path = match (&self.filter, key) {
-            (Filter::Project(id), "") if !id.is_empty() => id.as_str(),
-            (_, "") => return Ok("codex://threads/new".to_owned()),
-            (_, path) => path,
+            (_, path) if !path.is_empty() => path,
+            (Filter::Project(id), _) if !id.is_empty() => id.as_str(),
+            (Filter::Section(_), _) => return Ok(Destination::Link("codex://threads/new".into())),
+            _ => return Ok(Destination::Standalone),
         };
         if !self.catalog.projects.iter().any(|p| p.id == path)
             || !std::path::Path::new(path).is_absolute()
@@ -414,10 +423,10 @@ impl State {
         {
             return Err("项目目录不可用，请确认本机路径。");
         }
-        Ok(format!(
+        Ok(Destination::Link(format!(
             "codex://threads/new?path={}",
             utf8_percent_encode(path, NON_ALPHANUMERIC)
-        ))
+        )))
     }
 }
 
@@ -426,19 +435,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_chat_targets_the_selected_folder_or_native_default() {
+    fn standalone_new_chat_never_inherits_the_previous_project() {
         let mut state = State::new(
             Preferences::default(),
             crate::appearance::Theme::default().palette(true),
         );
-        for filter in [
-            Filter::All,
-            Filter::Section("projects".into()),
-            Filter::Project(String::new()),
-        ] {
-            state.filter = filter;
-            assert_eq!(state.link("new", "").unwrap(), "codex://threads/new");
-        }
         let dir = std::env::current_dir()
             .unwrap()
             .to_string_lossy()
@@ -447,14 +448,31 @@ mod tests {
             id: dir.clone(),
             ..Project::default()
         });
-        let link = format!(
+        let link = Destination::Link(format!(
             "codex://threads/new?path={}",
             utf8_percent_encode(&dir, NON_ALPHANUMERIC)
-        );
+        ));
         state.filter = Filter::Project(dir.clone());
-        assert_eq!(state.link("new", "").unwrap(), link);
+        assert_eq!(state.destination("new", "").unwrap(), link);
+        assert_eq!(
+            state.destination("new-standalone", "").unwrap(),
+            Destination::Standalone
+        );
+        for filter in [Filter::All, Filter::Project(String::new())] {
+            state.filter = filter;
+            assert_eq!(
+                state.destination("new", "").unwrap(),
+                Destination::Standalone
+            );
+            assert_eq!(state.destination("new", &dir).unwrap(), link);
+        }
+        state.filter = Filter::Section("projects".into());
+        assert_eq!(
+            state.destination("new", "").unwrap(),
+            Destination::Link("codex://threads/new".into())
+        );
         state.filter = Filter::Project("missing".into());
-        assert!(state.link("new", "").is_err());
-        assert_eq!(state.link("new", &dir).unwrap(), link);
+        assert!(state.destination("new", "").is_err());
+        assert_eq!(state.destination("new", &dir).unwrap(), link);
     }
 }

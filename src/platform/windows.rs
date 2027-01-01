@@ -14,7 +14,10 @@ use windows_sys::Win32::{
     System::{LibraryLoader::GetModuleHandleW, Registry::*, Threading::*},
     UI::{
         HiDpi::GetDpiForWindow,
-        Input::KeyboardAndMouse::{GetAsyncKeyState, IsWindowEnabled},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+            KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_O, VK_RWIN, VK_SHIFT,
+        },
         Shell::*,
         WindowsAndMessaging::*,
     },
@@ -27,6 +30,22 @@ extern "system" {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
+}
+
+// The desktop client's own "New standalone chat" command explicitly clears
+// activeProject. A plain new-thread URL leaves the previous project selected.
+fn standalone_input() -> [INPUT; 6] {
+    let keys = [VK_CONTROL, VK_MENU, VK_O, VK_O, VK_MENU, VK_CONTROL];
+    std::array::from_fn(|i| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: keys[i],
+                dwFlags: if i < 3 { 0 } else { KEYEVENTF_KEYUP },
+                ..Default::default()
+            },
+        },
+    })
 }
 
 fn pid(hwnd: HWND) -> u32 {
@@ -554,6 +573,44 @@ impl Native {
             }
             SetWindowPos(self.panel, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         }
+    }
+
+    pub fn new_standalone(&self) -> Result<(), &'static str> {
+        const RETRY: &str = "请在 ChatGPT 主窗口中重试，或按 Ctrl+Alt+O 新建独立会话。";
+        let client = self.client.as_ref().ok_or(RETRY)?;
+        if client.bounds().is_none() || self.dialog_visible() {
+            return Err(RETRY);
+        }
+        let keys = standalone_input();
+        // Only hand focus back from this pane to its own client. Never type
+        // into another foreground window or combine with held modifiers.
+        unsafe {
+            if GetForegroundWindow() == self.panel {
+                SetForegroundWindow(client.hwnd);
+            }
+            if GetForegroundWindow() != client.hwnd
+                || client.bounds().is_none()
+                || IsHungAppWindow(client.hwnd) != 0
+                || [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN, VK_O]
+                    .iter()
+                    .any(|&vk| GetAsyncKeyState(i32::from(vk)) < 0)
+                || GetForegroundWindow() != client.hwnd
+            {
+                return Err(RETRY);
+            }
+            let size = size_of::<INPUT>() as i32;
+            let sent = SendInput(keys.len() as u32, keys.as_ptr(), size) as usize;
+            if sent != keys.len() {
+                // On partial delivery, release only keys we pressed.
+                let held = sent.min(keys.len().saturating_sub(sent));
+                if held > 0 {
+                    SendInput(held as u32, keys[keys.len() - held..].as_ptr(), size);
+                }
+                return Err(RETRY);
+            }
+        }
+        activation::restore_if_front(self.panel);
+        Ok(())
     }
 
     pub fn open(&self, url: &str) -> bool {
@@ -1927,6 +1984,20 @@ mod geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_command_presses_and_releases_only_the_client_chord() {
+        let keys = standalone_input();
+        for (i, expected) in [VK_CONTROL, VK_MENU, VK_O, VK_O, VK_MENU, VK_CONTROL]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(keys[i].r#type, INPUT_KEYBOARD);
+            let event = unsafe { keys[i].Anonymous.ki };
+            assert_eq!(event.wVk, expected);
+            assert_eq!(event.dwFlags, if i < 3 { 0 } else { KEYEVENTF_KEYUP });
+        }
+    }
 
     #[test]
     fn an_unrelated_pinned_predecessor_must_not_pin_a_normal_overlay() {

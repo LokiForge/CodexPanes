@@ -251,11 +251,10 @@ fn exercise(output: &Path) -> Check {
     ui.show()?;
     require(!ui.get_narrow() && ui.get_left() > 0.0, "expanded columns")?;
     require(
-        ui.get_total() == 24
-            && ui.get_sessions().row_count() == 24
+        ui.get_sessions().row_count() == 24
             && !ui.get_filtered()
             && ui.get_filter_title() == "全部",
-        "initial chat title and count",
+        "initial chat title and list",
     )?;
     let folders = ui.get_folders();
     require(
@@ -265,8 +264,8 @@ fn exercise(output: &Path) -> Check {
     let studio = folders.row_data(3).ok_or("missing section")?;
     let project = folders.row_data(4).ok_or("missing project")?;
     require(
-        studio.project_count == 4 && project.project_count == 0,
-        "section and project counts",
+        studio.section && !project.section && project.grouped,
+        "section and project rows",
     )?;
     let first = ui.get_sessions().row_data(0).ok_or("missing chat")?;
     let third = ui.get_sessions().row_data(2).ok_or("missing marker")?;
@@ -492,7 +491,7 @@ fn exercise(output: &Path) -> Check {
     click(&window, 453., 171.);
     require(
         ui.get_archiving_id() == second.key
-            && ui.get_total() == 24
+            && ui.get_sessions().row_count() == 24
             && ui.get_active_id() == first.key,
         "duplicate click cannot open a pending row",
     )?;
@@ -508,7 +507,9 @@ fn exercise(output: &Path) -> Check {
     ))?;
     app.borrow_mut().poll(&ui);
     require(
-        ui.get_notice() == "模拟失败" && ui.get_archiving_id().is_empty() && ui.get_total() == 24,
+        ui.get_notice() == "模拟失败"
+            && ui.get_archiving_id().is_empty()
+            && ui.get_sessions().row_count() == 24,
         "failed archive keeps the row and reports the error",
     )?;
     action("dismiss", "");
@@ -1045,7 +1046,12 @@ fn exercise(output: &Path) -> Check {
     {
         let mut c = app.borrow_mut();
         let mut sample = c.state.catalog.clone();
-        sample.projects[0].id = dir.clone();
+        let original_id = std::mem::replace(&mut sample.projects[0].id, dir.clone());
+        for chat in &mut sample.chats {
+            if chat.project_id == original_id {
+                chat.project_id.clone_from(&dir);
+            }
+        }
         c.state.apply_catalog(sample);
         c.state.draw(&ui);
     }
@@ -1094,6 +1100,10 @@ fn exercise(output: &Path) -> Check {
         "narrow new button targets selected project",
     )?;
     action("all", "");
+    require(
+        ui.get_sessions().row_count() == 24,
+        "project path change lost sessions",
+    )?;
     ui.set_active_id(second.key.clone());
     let revision = app.borrow().catalog_revision;
     publish(revision, &[second.key.as_str()]);
@@ -1107,7 +1117,7 @@ fn exercise(output: &Path) -> Check {
     events.send(crate::Update::Archived(second.key.to_string(), Ok(())))?;
     app.borrow_mut().poll(&ui);
     require(
-        ui.get_total() == 23
+        ui.get_sessions().row_count() == 23
             && ui.get_active_id().is_empty()
             && !ui.get_sessions().iter().any(|r| r.key == second.key),
         "successful archive removes only its row",
@@ -1123,6 +1133,46 @@ fn exercise(output: &Path) -> Check {
         "double-click archived a second row",
     )?;
     action("dismiss", "");
+    // A projectless row has an empty key. Its pencil must not be confused
+    // with the toolbar action, which would use the currently selected folder.
+    resize(480, 716);
+    {
+        let mut c = app.borrow_mut();
+        let mut data = c.state.catalog.clone();
+        data.projects.insert(
+            0,
+            Project {
+                name: "无项目".into(),
+                ..Project::default()
+            },
+        );
+        data.chats[0].project_id.clear();
+        c.state.apply_catalog(data);
+        c.state.draw(&ui);
+    }
+    action("project", &dir);
+    let routed = Rc::new(std::cell::Cell::new(false));
+    let observed = routed.clone();
+    ui.on_action(move |kind, id| observed.set(kind == "new-standalone" && id.is_empty()));
+    click(&window, 164., 69.);
+    require(
+        routed.get(),
+        "projectless row must always open a standalone chat",
+    )?;
+    crate::bind(&ui, app.clone());
+    click(&window, 76., 69.);
+    require(
+        ui.get_filter_title() == "无项目",
+        "projectless folder selection",
+    )?;
+    ui.set_active_id(first.key.clone());
+    click(&window, 348., 26.);
+    require(
+        ui.get_active_id().is_empty()
+            && ui.get_filter_title() == "无项目"
+            && ui.get_notice().is_empty(),
+        "standalone toolbar in the projectless filter",
+    )?;
     action("collapse", "");
     require(app.borrow().user_fold, "collapse callback")?;
     ui.set_compact(true);
@@ -1149,7 +1199,7 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
                 "Activity, question and project indicators, motion, completion, scope isolation and newest-first order passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
-                "New chat toolbar and project row actions in wide and narrow views passed\n",
+                "New chat toolbar, standalone and project row actions in wide and narrow views passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
                 "Update badge, version and release actions passed offline\n",
                 "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-seven PNG previews\n"

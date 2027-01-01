@@ -11,7 +11,7 @@ mod preferences;
 mod updates;
 use appearance::Theme;
 use chrono::Local;
-use model::{Filter, State};
+use model::{Destination, Filter, State};
 use platform::{columns, Native};
 use preferences::Preferences;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -424,6 +424,8 @@ impl Controller {
                 return;
             }
             4 => self.user_fold = true,
+            #[cfg(target_os = "macos")]
+            5 => ui.set_notice(Native::STANDALONE_HINT.into()),
             _ => {}
         }
         if now < self.next_host {
@@ -496,12 +498,22 @@ impl Controller {
         if kind == "chat" && ui.get_archiving_id() == id {
             return;
         }
-        match self.state.link(kind, id) {
+        match self.state.destination(kind, id) {
             Err(msg) => ui.set_notice(msg.into()),
-            Ok(url) => {
-                if self.native.as_ref().is_some_and(|n| !n.open(&url)) {
-                    ui.set_notice("无法唤起 Codex，请检查桌面应用和链接关联。".into());
-                    return;
+            Ok(destination) => {
+                if let Some(native) = &self.native {
+                    let opened = match destination {
+                        Destination::Standalone => platform::check_standalone_binding()
+                            .and_then(|_| native.new_standalone()),
+                        Destination::Link(url) => native
+                            .open(&url)
+                            .then_some(())
+                            .ok_or("无法唤起 Codex，请检查桌面应用和链接关联。"),
+                    };
+                    if let Err(message) = opened {
+                        ui.set_notice(message.into());
+                        return;
+                    }
                 }
                 if kind == "chat" {
                     ui.set_active_id(id.into());
@@ -588,7 +600,7 @@ impl Controller {
                 self.state.conversations(ui);
                 ui.invoke_reset_scroll();
             }
-            "chat" | "new" => self.activate(ui, kind, id),
+            "chat" | "new" | "new-standalone" => self.activate(ui, kind, id),
             "collapse" => self.user_fold = true,
             "expand" => {
                 self.user_fold = false;
