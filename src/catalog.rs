@@ -57,7 +57,7 @@ fn state_file(home: &Path) -> PathBuf {
 // Confirm membership immediately before asking the client to archive. The
 // native operation also visits spawned threads, which are hidden in the pane.
 pub(crate) fn archive_targets(target: &Chat) -> Result<Vec<Uuid>, &'static str> {
-    const CHANGED: &str = "会话或工作区已变化，请刷新后重试。";
+    const CHANGED: &str = "会话或工作区已变化，请等列表自动刷新后重试。";
     const UNKNOWN: &str = "无法确认关联会话的归属，未提交归档。";
     if valid_id(&target.id).as_deref() != Some(target.id.as_str()) {
         return Err(CHANGED);

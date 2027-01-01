@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 pub const UNAVAILABLE: &str = "未找到可用的 Codex 归档服务，请检查桌面客户端。";
 const FAILED: &str = "Codex 未能归档这条会话。请在原生客户端中归档。";
-const UNCERTAIN: &str = "未能确认归档结果，请刷新列表核对。";
+const UNCERTAIN: &str = "未能确认归档结果，请在列表自动刷新后核对。";
 const RECOVERY: &str = "部分写锁未能恢复。已保留备份，未覆盖新锁，请核对归档结果。";
 const TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -166,7 +166,7 @@ fn explain(bytes: &[u8]) -> &'static str {
         || reason.contains("no rollout")
         || reason.contains("no such file")
     {
-        "未找到该会话的本地记录，请刷新列表。"
+        "未找到该会话的本地记录，请等列表自动刷新。"
     } else if reason.contains("permission denied")
         || reason.contains("access is denied")
         || reason.contains("os error 5)")

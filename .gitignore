@@ -3,6 +3,7 @@
 /dist/
 /out/
 *.zip
+*.dmg
 *.dSYM/
 *.app/
 *.exe

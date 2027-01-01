@@ -1,6 +1,6 @@
 [package]
 name = "codex-panes"
-version = "2.4.1"
+version = "2.4.2"
 edition = "2021"
 rust-version = "1.95"
 publish = false
@@ -27,7 +27,6 @@ tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -41,9 +40,6 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 [build-dependencies]
 slint-build = "=1.19.1"
 cc = "1"
-
-[dev-dependencies]
-zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 strip = true

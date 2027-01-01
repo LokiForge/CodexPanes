@@ -21,7 +21,7 @@ cargo test --release --locked
 
 ## macOS 13 及以上
 
-使用 Apple 芯片 Mac，安装 Xcode 命令行工具和 rustup。在原生 arm64 终端中运行以下命令。
+使用 Apple 芯片 Mac，安装 Xcode 命令行工具、rustup 和带有 `venv`、`pip` 的 Python 3.11 或更新版本。需要指定 Python 解释器时，可设置环境变量 `PYTHON_BIN`。在原生 arm64 终端中运行以下命令。
 
 ```sh
 rustup toolchain install stable-aarch64-apple-darwin --profile minimal
@@ -29,11 +29,11 @@ export RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin
 bash macOS/build.sh
 ```
 
-[打包脚本](../macOS/build.sh) 只构建 `aarch64-apple-darwin`，检查架构，生成图标并进行本机临时签名和签名验证。它不会启动应用或执行 Mac 界面测试。输出为 `dist/CodexPanes-macOS-arm64.zip`，包含 `CodexPanes.app` 和可离线阅读的 [Mac 说明](../macOS/README.md)。
+[打包脚本](../macOS/build.sh) 只构建 `aarch64-apple-darwin`，检查架构，生成图标并进行本机临时签名和签名验证。脚本在虚拟环境中用 pip 安装锁定版本的 `dmgbuild` 及其依赖。Python 只在打包时使用。输出为 `dist/CodexPanes-macOS-arm64.dmg`，打开后可将 `CodexPanes.app` 拖到「应用程序」。打包不会启动应用。
 
 ## 验证改动
 
-- **逻辑或界面**　运行 `cargo fmt --all --check` 和 `cargo test --release --locked`。测试覆盖工作区归属、分区、排序、任务状态、布局与归档边界。
+- **逻辑或界面**　运行 `cargo fmt --all --check` 和 `cargo test --release --locked`。测试覆盖工作区归属、分区、会话顺序、任务状态、布局与归档边界。
 - **界面交互**　运行下面的离屏检查。它使用模拟项目和会话，验证筛选、切换、等待提示、折叠、归档交互和宽窄布局。检查结果为输出目录中的 `check.txt` 和 PNG 预览。模拟归档不会调用真实归档服务。
 - **窗口行为**　离屏检查不覆盖系统托盘、菜单栏、原生窗口定位或真实登录项。平台相关改动还需在对应系统验证。测试归档逻辑时使用隔离的临时会话，避免操作个人聊天。
 
@@ -62,7 +62,7 @@ cat target/panes-check/check.txt
 | 分栏、行、图标与交互 | [ui/](../ui/) · [视图模型](../src/model.rs) |
 | 工作区、项目、筛选和会话状态 | [会话目录](../src/catalog.rs) · [任务状态](../src/catalog/activity.rs) |
 | 归档与恢复保护 | [归档调用](../src/archive.rs) · [写锁备份](../src/archive/locks.rs) · [路径校正](../src/catalog/archive_paths.rs) |
-| 更新检测与原地升级 | [版本检测](../src/updates.rs) · [下载校验](../src/updates/installer.rs) · [Windows](../src/updates/installer/windows.rs) · [Mac](../src/updates/installer/macos.rs) · [Mac 解包](../src/updates/installer/package.rs) |
+| 更新检测与原地升级 | [版本检测](../src/updates.rs) · [下载校验](../src/updates/installer.rs) · [Windows](../src/updates/installer/windows.rs) · [Mac](../src/updates/installer/macos.rs) · [DMG 读取](../src/updates/installer/package.rs) |
 | 主题、布局与偏好 | [外观](../src/appearance.rs) · [偏好](../src/preferences.rs) · [布局用例](../shared/layout-cases.json) |
 | 系统集成 | [平台适配](../src/platform/) · [Mac 桥接](../macOS/Bridge.m) · [构建配置](../build.rs) |
 | 首页示意图和界面预览 | [功能总览 SVG](images/overview.svg) · [模拟界面与检查](../src/check.rs) |
@@ -71,12 +71,20 @@ cat target/panes-check/check.txt
 
 ## 构建产物与发布
 
-[GitHub Actions](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml) 在推送到 `main`、提交拉取请求或手动触发时构建两个平台。成功后，`Windows-x64` 包含单个 EXE，`macOS-arm64` 包含 Mac 压缩包。工作流上传 Artifacts，不会自动创建 [GitHub Release](https://github.com/LokiForge/CodexPanes/releases)。
+[GitHub Actions](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml) 在推送到 `main`、提交拉取请求或手动触发时构建两个平台。成功后，`Windows-x64` 包含单个 EXE，`macOS-arm64` 包含单个 DMG。工作流上传 Artifacts，不会自动创建 [GitHub Release](https://github.com/LokiForge/CodexPanes/releases)。
 
 发布新版本时，核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [macOS/Info.plist](../macOS/Info.plist) 的版本信息。Windows 下载链接依赖 Release 附件名 `CodexPanes.exe`。不要把构建产物提交到源码分支。
 
-更新检测识别 `v主版本.次版本.修订号` 格式的正式发布。在本仓库发布正式 Release 后，工作流会按对应标签构建 Apple 芯片版，核对版本、架构和签名，再将 `CodexPanes-macOS-arm64.zip` 附到同一 Release。已有同名文件会保留。发布步骤只处理本次工作流的产物，不启动 Mac 应用。若打包结构变化，需同步核对[更新解包器](../src/updates/installer/package.rs)的文件清单。
+更新检测识别 `v主版本.次版本.修订号` 格式的正式发布。在本仓库发布正式 Release 后，工作流会按对应标签构建 Apple 芯片版，核对版本、架构和签名，再将 `CodexPanes-macOS-arm64.dmg` 附到同一 Release。已有同名文件会保留。手动安装和分栏内更新共用这个 DMG。若打包结构变化，需同步核对[更新器](../src/updates/installer/package.rs)的文件清单。
 
-日常测试与 `--check` 使用模拟数据。可将环境变量 `PANES_TEST_MAC_PACKAGE` 设为本地 Mac 发行 ZIP 的路径，再运行 `cargo test --release --locked check_mac_package -- --ignored` 验证解包。需要核对 GitHub 实际响应时，可单独运行 `cargo test --release --locked public_release_check -- --ignored --nocapture` 和 `cargo test --release --locked published_binary_matches_release_checksum -- --ignored`。后者下载当前平台的正式版并核对摘要，不安装或运行下载的程序。
+在 Mac 上可用当前版本的 DMG 验证更新和回滚。测试使用临时副本，不启动应用。
+
+```sh
+PANES_TEST_MAC_PACKAGE="$PWD/dist/CodexPanes-macOS-arm64.dmg" MACOSX_DEPLOYMENT_TARGET=13.0 \
+  cargo test --release --locked --target aarch64-apple-darwin \
+  updates::installer::macos::tests::verify_apple_update_transaction -- --ignored --exact
+```
+
+日常测试与 `--check` 使用模拟数据。需要核对 GitHub 实际响应时，可单独运行 `cargo test --release --locked public_release_check -- --ignored --nocapture` 和 `cargo test --release --locked published_binary_matches_release_checksum -- --ignored`。后者下载当前平台的正式版并核对摘要，不安装或运行下载的程序。
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

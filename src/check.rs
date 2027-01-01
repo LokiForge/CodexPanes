@@ -24,7 +24,7 @@ impl Platform for Offscreen {
         Ok(self.0.clone())
     }
 
-    // Only advance the clock when testing the running indicator.
+    // Advance only for snapshots of animated controls.
     fn duration_since_start(&self) -> Duration {
         Duration::from_millis(self.1.get())
     }
@@ -49,7 +49,6 @@ fn sample() -> Result<State, Box<dyn Error>> {
         .earliest()
         .ok_or("unavailable fixture date")?;
     state.today = anchor.date_naive();
-    state.refresh_time = "更新于 17:42:00".into();
     let names = [
         "星图客户端",
         "设计系统",
@@ -242,7 +241,6 @@ fn exercise(output: &Path) -> Check {
     state.draw(&ui);
     let app = Rc::new(RefCell::new(Controller::demo(state)));
     crate::bind(&ui, app.clone());
-    ui.set_layout_status("已同步 ChatGPT 侧栏滚动区".into());
     let resize = |width: u32, height: u32| {
         app.borrow_mut().size(&ui, f64::from(width));
         window.set_size(PhysicalSize::new(width, height));
@@ -647,7 +645,7 @@ fn exercise(output: &Path) -> Check {
         ui.get_active_id().is_empty() && ui.get_notice().is_empty() && !ui.get_searching(),
         "new conversation in All view",
     )?;
-    // Watch the action callback too: refresh has no visible effect in demo mode.
+    // Watch the action callback even when a command has no visible effect.
     let invoked = Rc::new(std::cell::Cell::new(false));
     let seen = invoked.clone();
     ui.on_action(move |_, _| seen.set(true));
@@ -859,16 +857,39 @@ fn exercise(output: &Path) -> Check {
         "current version kept upgrade button",
     )?;
     preview(&window, output, "settings.png")?;
-    action("sort", "");
+    // Match the 125% Windows sidebar, with the update service still busy.
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    app.borrow_mut().size(&ui, 586. / 1.25);
+    window.set_size(PhysicalSize::new(586, 1084));
+    ui.set_follow_enabled(true);
+    ui.set_update_busy(true);
+    ui.set_update_status("正在检查更新…".into());
+    let _ = frame(&window)?;
+    clock.set(clock.get() + 200);
+    platform::update_timers_and_animations();
+    preview(&window, output, "settings-checking.png")?;
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+    resize(480, 716);
+    ui.set_update_busy(false);
+    ui.set_update_status("已是最新版本".into());
+    {
+        let mut c = app.borrow_mut();
+        c.state.palette = theme.palette(false);
+        c.state.palette_to_ui(&ui);
+    }
+    preview(&window, output, "settings-light.png")?;
+    {
+        let mut c = app.borrow_mut();
+        c.state.palette = theme.palette(true);
+        c.state.palette_to_ui(&ui);
+    }
+    ui.set_follow_enabled(false);
     require(
-        ui.get_oldest()
-            && ui
-                .get_sessions()
-                .row_data(23)
-                .is_some_and(|c| c.key == first.key && c.running),
-        "reverse activity order",
+        ui.get_sessions()
+            .row_data(0)
+            .is_some_and(|c| c.key == first.key && c.running),
+        "settings must preserve newest-first order and activity",
     )?;
-    action("sort", "");
     action("follow", "");
     require(ui.get_follow_enabled(), "synthetic follow setting")?;
     action("chat", &first.key);
@@ -1086,16 +1107,16 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
             fs::write(report, concat!(
                 "PASS · Slint software renderer, synthetic data only\n",
                 "11 projects, 3 sections, 24 sessions, local clock and day labels\n",
-                "Selection, splitter, filters, folding, colors, search, settings and sorting passed\n",
+                "Selection, splitter, filters, folding, colors, search and settings passed\n",
                 "Former key bindings inactive, typing and mouse search controls passed\n",
                 "Follow setting, session opening and automatic workspace sync passed\n",
                 "Opaque and translucent sidebar backgrounds, text and accent passed\n",
-                "Activity, question and project indicators, motion, completion, scope isolation and sorting passed\n",
+                "Activity, question and project indicators, motion, completion, scope isolation and newest-first order passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar and project row actions in wide and narrow views passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
                 "Update badge, version and release actions passed offline\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-five PNG previews\n"
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-seven PNG previews\n"
             ))?;
             Ok(())
         }

@@ -129,14 +129,10 @@ mod tests {
             viewport: None,
             titlebar: 32.,
         };
-        for (width, expected, description) in [
-            (Some(390.), 390, "已按 ChatGPT 保存的侧栏宽度自动调整"),
-            (None, 432, "已按窗口大小和字号自动调整"),
-        ] {
+        for (width, expected) in [(Some(390.), 390), (None, 432)] {
             let (rect, compact) = host.layout(false, width, 1.);
             assert!(!compact);
             assert_eq!(rect.width, expected - u32::from(cfg!(windows)));
-            assert_eq!(crate::layout_label(&host, width.is_some()), description);
         }
     }
 

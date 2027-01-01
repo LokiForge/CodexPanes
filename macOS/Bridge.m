@@ -915,16 +915,14 @@ char *cp_macos_old_preferences(void) {
     @autoreleasepool {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         id split = [defaults objectForKey:@"panes.splitRatio"];
-        id oldest = [defaults objectForKey:@"panes.oldestFirst"];
         id folds = [defaults objectForKey:@"panes.folds"];
         id colors = [defaults objectForKey:@"panes.colors"];
         id automatic = [defaults objectForKey:@"panes.autoColors"];
-        if (!split && !oldest && !folds && !colors && !automatic) return NULL;
+        if (!split && !folds && !colors && !automatic) return NULL;
 
         double ratio = [split isKindOfClass:NSNumber.class] ? [split doubleValue] : 0;
         NSDictionary *settings = @{
             @"SplitRatio": @(isfinite(ratio) && ratio > 0 && ratio < 1 ? ratio : 0),
-            @"OldFirst": [NSNumber numberWithBool:([oldest isKindOfClass:NSNumber.class] && [oldest boolValue])],
             @"SectionFolds": CPSectionValues(folds, YES),
             @"SectionColors": CPSectionValues(colors, NO),
             @"AutoColors": CPSectionValues(automatic, NO)

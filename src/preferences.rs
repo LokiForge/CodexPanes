@@ -10,7 +10,6 @@ use std::{
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
     pub split_ratio: f64,
-    pub old_first: bool,
     pub section_folds: BTreeMap<String, bool>,
     pub section_colors: BTreeMap<String, String>,
     pub auto_colors: BTreeMap<String, String>,
@@ -90,12 +89,12 @@ mod tests {
             r#"{"PanelWidth":500,"FolderWidth":200,"FoldOnChat":true,"SectionColors":{"x":"pink"},"SectionFolds":{"x":true},"OldFirst":true}"#,
         );
         assert_eq!(p.split_ratio, 0.4);
-        assert!(p.old_first);
         assert_eq!(p.section_colors["x"], "pink");
         assert!(p.section_folds["x"]);
         let text = serde_json::to_string(&p).unwrap();
         assert!(!text.contains("PanelWidth"));
         assert!(!text.contains("FoldOnChat"));
+        assert!(!text.contains("OldFirst"));
         assert_eq!(Preferences::decode(&text).split_ratio, 0.4);
     }
 }

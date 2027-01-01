@@ -14,7 +14,7 @@ const API: &str = "https://api.github.com/repos/LokiForge/CodexPanes/releases/la
 #[cfg(windows)]
 const ASSET: &str = "CodexPanes.exe";
 #[cfg(target_os = "macos")]
-const ASSET: &str = "CodexPanes-macOS-arm64.zip";
+const ASSET: &str = "CodexPanes-macOS-arm64.dmg";
 const MAX_METADATA: u64 = 512 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]

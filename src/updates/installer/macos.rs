@@ -229,7 +229,7 @@ mod tests {
     // Run on a Mac builder against two disposable copies of its freshly
     // signed package. Simulate both LaunchServices outcomes without opening it.
     #[test]
-    #[ignore = "requires the macOS build ZIP for this exact version"]
+    #[ignore = "requires the macOS build DMG for this exact version"]
     fn verify_apple_update_transaction() {
         let bytes = fs::read(std::env::var_os("PANES_TEST_MAC_PACKAGE").unwrap()).unwrap();
         for launched in [false, true] {

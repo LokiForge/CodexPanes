@@ -60,7 +60,6 @@ pub struct State {
     pub picker: String,
     pub scale: f64,
     pub today: NaiveDate,
-    pub refresh_time: String,
 }
 
 const AUTO: [&str; 8] = [
@@ -77,7 +76,6 @@ impl State {
             picker: String::new(),
             scale: 1.,
             today: Local::now().date_naive(),
-            refresh_time: String::new(),
         }
     }
     pub fn apply_catalog(&mut self, data: Catalog) {
@@ -332,18 +330,19 @@ impl State {
             .collect();
         let mut visible = vec![];
         let mut previous = None;
-        let mut push = |c: &crate::catalog::Chat| {
+        // Preserve the catalog's newest-first order under every filter.
+        for c in &self.catalog.chats {
             let Some(&p) = allowed.get(c.project_id.as_str()) else {
-                return;
+                continue;
             };
             if !keyword.is_empty()
                 && !c.title.to_lowercase().contains(&keyword)
                 && !p.name.to_lowercase().contains(&keyword)
             {
-                return;
+                continue;
             }
             let Some(utc) = DateTime::from_timestamp(c.updated_at, 0) else {
-                return;
+                continue;
             };
             let time = utc.with_timezone(&Local);
             let date = time.date_naive();
@@ -374,22 +373,8 @@ impl State {
                     if self.palette.dark { 0.83 } else { 0.88 },
                 )),
             });
-        };
-        if self.prefs.old_first {
-            self.catalog.chats.iter().rev().for_each(&mut push);
-        } else {
-            self.catalog.chats.iter().for_each(&mut push);
         }
         ui.set_sessions(model(visible));
-        ui.set_last_refresh(
-            format!(
-                "{} 条会话   {}",
-                ui.get_sessions().row_count(),
-                self.refresh_time
-            )
-            .into(),
-        );
-        ui.set_oldest(self.prefs.old_first);
     }
     pub fn draw(&self, ui: &Panel) {
         self.palette_to_ui(ui);
@@ -408,7 +393,7 @@ impl State {
     pub fn link(&self, kind: &str, key: &str) -> Result<String, &'static str> {
         if kind == "chat" {
             if !self.catalog.chats.iter().any(|row| row.id == key) {
-                return Err("会话已移除，请刷新列表。");
+                return Err("会话已移除，列表会自动刷新。");
             }
             let id = Uuid::parse_str(key).map_err(|_| "会话编号无效。")?;
             if id.is_nil() {

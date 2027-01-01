@@ -31,7 +31,7 @@ jobs:
           echo 'RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Package Apple Silicon app
         run: bash macOS/build.sh
-      - name: Verify the release ZIP without launching the app
+      - name: Check DMG updates and rollback without launching the app
         if: github.event_name == 'release'
         id: verify
         env:
@@ -42,27 +42,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "codex-panes") | .version')
           test "$TAG" = "v$version"
-          zip=dist/CodexPanes-macOS-arm64.zip
-          unpack=$(mktemp -d)
-          ditto -x -k "$zip" "$unpack"
-          app="$unpack/CodexPanes/CodexPanes.app"
-          plist="$app/Contents/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = io.github.lokiforge.codexpanes
-          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
-          test "$(lipo -archs "$app/Contents/MacOS/CodexPanes")" = arm64
-          codesign --verify --strict --verbose=2 "$app"
-          PANES_TEST_MAC_PACKAGE="$PWD/$zip" MACOSX_DEPLOYMENT_TARGET=13.0 \
+          dmg=dist/CodexPanes-macOS-arm64.dmg
+          export MACOSX_DEPLOYMENT_TARGET=13.0
+          cargo test --release --locked --target aarch64-apple-darwin updates::installer::package::tests
+          PANES_TEST_MAC_PACKAGE="$PWD/$dmg" \
             cargo test --release --locked --target aarch64-apple-darwin \
               updates::installer::macos::tests::verify_apple_update_transaction -- --ignored --exact
-          echo "sha256=$(shasum -a 256 "$zip" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(shasum -a 256 "$dmg" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macOS-arm64
-          path: dist/CodexPanes-macOS-arm64.zip
+          path: dist/CodexPanes-macOS-arm64.dmg
           if-no-files-found: error
           compression-level: 0
   publish-mac:
-    name: Attach Apple Silicon ZIP to the published release
+    name: Attach Apple Silicon DMG to the published release
     needs: mac
     if: >-
       github.event_name == 'release' && github.repository == 'LokiForge/CodexPanes' &&
@@ -84,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]
-          file=CodexPanes-macOS-arm64.zip
+          file=CodexPanes-macOS-arm64.dmg
           gh run download "$GITHUB_RUN_ID" --name macOS-arm64
           test -f "$file"
           test ! -L "$file"

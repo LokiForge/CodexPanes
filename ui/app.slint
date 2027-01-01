@@ -1,31 +1,8 @@
 import {ListView} from "std-widgets.slint";
 import {Palette, Entry, Chat, Swatch, Action, Icon, SlimScroll} from "parts.slint";
 import {ProjectRow, ChatRow} from "rows.slint";
+import {SettingsView} from "settings.slint";
 export { Palette, Entry, Chat, Swatch }
-
-component UpdateButton inherits Rectangle {
-    in property <Palette> p;
-    in property <string> caption;
-    in property <bool> primary;
-    in property <bool> enabled;
-    callback triggered();
-    accessible-role:button;
-    accessible-label:caption;
-    accessible-enabled:enabled;
-    accessible-action-default=>{if root.enabled {root.triggered();}}
-    border-radius:7px;
-    opacity:enabled ? 1 : 0.55;
-    background:primary ? (hit.pressed ? p.accent.darker(12%) : hit.has-hover ? p.accent.brighter(6%) : p.accent)
-                       : hit.pressed ? p.selected : hit.has-hover ? p.hover : p.field;
-    Text {
-        text:root.caption; color:root.primary ? root.p.on-accent : root.p.ink;
-        font-size:13px; horizontal-alignment:center; vertical-alignment:center; overflow:elide;
-    }
-    hit := TouchArea {
-        enabled:root.enabled; mouse-cursor:pointer;
-        clicked=>{if root.enabled {root.triggered();}}
-    }
-}
 
 export component Panel inherits Window {
     title: "Codex Panes";
@@ -46,10 +23,7 @@ export component Panel inherits Window {
     in property <string> archiving-id;
     in property <string> picker-name;
     in property <string> notice;
-    in property <string> layout-status;
-    in property <string> last-refresh;
     in property <bool> waiting-for-workspace;
-    in property <bool> oldest;
     in property <bool> follow-enabled;
     in property <string> app-version;
     in property <string> update-status;
@@ -260,59 +234,13 @@ export component Panel inherits Window {
                 double-clicked=>{root.resize-pane(0);}
             }
         }
-        if root.settings && !root.compact: Rectangle {
-            background:root.use-material ? transparent : root.p.bg;
-            Text {x:14px;y:0;height:43px;text:"分栏设置";font-weight:600;font-size:15px;color:root.p.ink;vertical-alignment:center;}
-            Action {p:root.p;x:parent.width - 57px;y:6px;width:50px;height:30px;caption:"完成";label:self.caption;triggered=>{root.back();}}
-            Flickable {
-                x:0;y:44px;width:parent.width;height:max(1px,parent.height - 44px);
-                content-width:self.width;content-height:settings-layout.preferred-height;
-                settings-layout := VerticalLayout {
-                    width:parent.width; height:self.preferred-height; padding:12px;spacing:10px;
-                    Text {text:root.layout-status;wrap:word-wrap;font-size:12px;color:root.p.muted;}
-                    Rectangle {
-                        height:35px;
-                        Text {x:0;width:parent.width - 40px;text:"跟随 ChatGPT 启动";font-size:13px;vertical-alignment:center;color:root.p.ink;}
-                        Rectangle {
-                            x:parent.width - 35px;y:7px;width:35px;height:21px;border-radius:11px;
-                            background:root.follow-enabled?root.p.accent:root.p.soft;
-                            Rectangle {x:root.follow-enabled?17px:3px;y:3px;width:15px;height:15px;border-radius:8px;background:root.follow-enabled?root.p.on-accent:root.p.ink;}
-                        }
-                        TouchArea {mouse-cursor:pointer;accessible-role:checkbox;accessible-label:"跟随 ChatGPT 启动";accessible-checked:root.follow-enabled;clicked=>{root.action("follow","");}}
-                    }
-                    Text {text:"登录系统后在后台等待，打开 ChatGPT 时显示分栏。";wrap:word-wrap;font-size:12px;color:root.p.muted;}
-                    Text {text:"会话列表";font-size:12px;color:root.p.muted;}
-                    HorizontalLayout {
-                        height:34px;spacing:3px;
-                        Action { p:root.p;height:34px;background:root.p.field;caption:root.oldest?"最早更新优先":"最近更新优先";label:self.caption;triggered=>{root.action("sort","");} }
-                        Action { p:root.p;height:34px;width:60px;caption:"刷新";label:self.caption;triggered=>{root.action("refresh","");} }
-                    }
-                    Text {text:root.last-refresh;font-size:12px;color:root.p.muted;wrap:word-wrap;}
-                    Rectangle {height:1px;background:root.p.line;}
-                    Action {p:root.p;caption:"恢复默认分栏比例";label:self.caption;height:32px;triggered=>{root.resize-pane(0);}}
-                    Rectangle {height:1px;background:root.p.line;}
-                    HorizontalLayout {
-                        height:32px; spacing:6px;
-                        Text {
-                            text:(root.width < 240px ? "版本 " : "当前版本 ") + root.app-version;
-                            color:root.p.ink; font-size:13px; vertical-alignment:center; overflow:elide;
-                        }
-                        UpdateButton {
-                            p:root.p; width:82px; caption:"检查更新"; enabled:!root.update-busy;
-                            triggered=>{root.action("check-update","");}
-                        }
-                    }
-                    if root.update-status!="": Text {
-                        text:root.update-status; font-size:12px; color:root.p.sub; wrap:word-wrap;
-                    }
-                    if root.update-available && root.update-label!="": UpdateButton {
-                        p:root.p; height:34px; caption:root.update-label; primary:true;
-                        enabled:!root.update-busy; triggered=>{root.action("install-update","");}
-                    }
-                    Rectangle {height:1px;background:root.p.line;}
-                    Action {p:root.p;caption:"退出分栏";label:self.caption;height:32px;triggered=>{root.action("quit","");}}
-                }
-            }
+        if root.settings && !root.compact: SettingsView {
+            p:root.p; follow:root.follow-enabled;
+            app-version:root.app-version; update-available:root.update-available;
+            update-busy:root.update-busy; update-label:root.update-label;
+            update-status:root.update-status;
+            done=>{root.back();}
+            act(kind)=>{root.action(kind,"");}
         }
         if root.notice!="" && !root.compact: Rectangle {
             x:6px;y:parent.height - self.height - 6px;width:parent.width - 12px;

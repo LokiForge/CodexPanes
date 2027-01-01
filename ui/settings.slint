@@ -1,0 +1,221 @@
+import { Action, Glyph, Palette, SlimScroll } from "parts.slint";
+
+component SettingIcon inherits Rectangle {
+    in property <string> kind;
+    in property <color> ink;
+    if kind == "power": Glyph { tint:root.ink; commands:"M12 2v10M6.4 5a9 9 0 1 0 11.2 0"; }
+    if kind == "exit": Glyph { tint:root.ink; commands:"M10 4H5q-2 0-2 2v12q0 2 2 2h5M9 12h12m-5-5 5 5-5 5"; }
+}
+
+// The same split-window mark as the application icon.
+component AppMark inherits Rectangle {
+    border-radius: self.width * 0.25;
+    background: @linear-gradient(205deg, #2787ff, #2b3cc3);
+    Path {
+        width:parent.width; height:parent.height;
+        viewbox-width:32; viewbox-height:32;
+        stroke:#fff; stroke-width:parent.width * 0.057;
+        stroke-line-cap:round; stroke-line-join:round;
+        commands:"M8 7.5h16q2.5 0 2.5 2.5v12q0 2.5-2.5 2.5H8q-2.5 0-2.5-2.5V10q0-2.5 2.5-2.5ZM12.5 8v16M18 13l3 3-3 3";
+    }
+}
+
+component SmallButton inherits Rectangle {
+    in property <Palette> p;
+    in property <string> caption;
+    in property <string> label: caption;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <float> s;
+    callback triggered();
+    height: 31px * s;
+    width: words.preferred-width + 24px * s;
+    border-radius: 9px * s;
+    background: primary ? (hit.pressed ? p.accent.darker(12%) : hit.has-hover ? p.accent.brighter(6%) : p.accent)
+        : p.ink.with-alpha(hit.pressed ? 0.15 : hit.has-hover ? 0.11 : p.dark ? 0.065 : 0.06);
+    opacity: enabled ? 1 : 0.62;
+    accessible-role: button; accessible-label: label; accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.triggered(); } }
+    words := Text {
+        width:parent.width;
+        text:root.caption; font-size:13px*root.s;
+        color:root.primary ? root.p.on-accent : root.p.ink;
+        horizontal-alignment:center; vertical-alignment:center;
+    }
+    hit := TouchArea {
+        enabled:root.enabled; mouse-cursor:pointer;
+        clicked=>{ if root.enabled {root.triggered();} }
+    }
+}
+
+component SettingRow inherits Rectangle {
+    in property <Palette> p;
+    in property <float> s;
+    in property <length> inset;
+    in property <string> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <length> reserve;
+    in property <bool> brand;
+    private property <length> icon-size: (brand ? 37px : 19px) * s;
+    private property <length> offset: icon == "" && !brand ? 0px : icon-size + 12px*s;
+    height: max(58px*s, lines.preferred-height + 28px*s);
+    if root.icon!="": SettingIcon {
+        x:root.inset; y:(parent.height - self.height)/2;
+        width:root.icon-size; height:self.width; ink:root.p.sub; kind:root.icon;
+    }
+    if root.brand: AppMark {
+        x:root.inset; y:(parent.height - self.height)/2;
+        width:root.icon-size; height:self.width;
+    }
+    lines := VerticalLayout {
+        x:root.inset + root.offset; y:(parent.height - self.height)/2;
+        width:max(1px,parent.width - self.x - root.inset - root.reserve); height:self.preferred-height;
+        spacing:4px*root.s;
+        Text {text:root.title; color:root.p.ink; font-size:14px*root.s; font-weight:root.brand?600:500; wrap:word-wrap;}
+        if root.detail!="": Text {text:root.detail; color:root.p.muted; font-size:12px*root.s; wrap:word-wrap;}
+    }
+    @children
+}
+
+component Section inherits Rectangle {
+    in property <Palette> p;
+    in property <float> s;
+    in property <string> title;
+    height:body.y + body.height;
+    Text {
+        x:4px; y:0; height:18px*root.s; text:root.title;
+        color:root.p.muted; font-size:12px*root.s; font-weight:600;
+        vertical-alignment:center;
+    }
+    body := Rectangle {
+        x:0; y:27px*root.s; width:parent.width; height:items.preferred-height;
+        border-radius:15px*root.s; background:root.p.ink.with-alpha(root.p.dark ? 0.046 : 0.038);
+        items := VerticalLayout {
+            width:parent.width; height:self.preferred-height;
+            @children
+        }
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    in property <Palette> p;
+    in property <bool> follow;
+    in property <string> app-version;
+    in property <string> update-status;
+    in property <string> update-label;
+    in property <bool> update-available;
+    in property <bool> update-busy;
+    callback done();
+    callback act(string);
+
+    private property <float> s: clamp(p.scale,0.9,min(1.3,root.width / 210px));
+    private property <bool> small: self.width < 329px*s;
+    private property <bool> tiny: self.width < 270px*s;
+    private property <length> margin: tiny ? 10px : small ? 14px : 20px;
+    private property <length> pad: (tiny ? 11px : 15px)*s;
+    private property <length> head: 58px*s;
+    private property <length> content: min(540px*s,self.width - 2*margin);
+    private property <length> edge: (self.width - content)/2;
+
+    Text {
+        x:root.edge + 2px; y:0; height:root.head; text:"分栏设置";
+        vertical-alignment:center; color:root.p.ink;
+        font-size:18px*root.s; font-weight:600;
+    }
+    Action {
+        x:parent.width - root.edge - self.width; y:(root.head - self.height)/2;
+        height:32px*root.s; width:self.height; border-radius:self.height/2;
+        kind:"close"; label:"完成"; glyph-size:17px*root.s; p:root.p;
+        triggered=>{root.done();}
+    }
+    scroll := Flickable {
+        y:root.head; width:parent.width; height:max(1px,parent.height - self.y);
+        content-width:self.width; content-height:form.preferred-height;
+        form := VerticalLayout {
+            x:root.edge; width:root.content; height:self.preferred-height;
+            padding-top:6px; padding-bottom:18px; spacing:22px*root.s;
+            Section {
+                p:root.p; s:root.s; title:"通用";
+                SettingRow {
+                    p:root.p; s:root.s; inset:root.pad;
+                    icon:root.tiny ? "" : "power";
+                    title:"跟随 ChatGPT 启动";
+                    detail:"登录系统后在后台等待";
+                    reserve:toggle.width + 8px;
+                    toggle := Rectangle {
+                        x:parent.width - root.pad - self.width; y:(parent.height - self.height)/2;
+                        width:36px*root.s; height:22px*root.s; border-radius:self.height/2;
+                        background:root.follow ? root.p.accent : root.p.soft;
+                        animate background {duration:130ms;}
+                        Rectangle {
+                            x:root.follow ? parent.width - self.width - 3px : 3px;
+                            y:3px; height:parent.height - 6px; width:self.height;
+                            border-radius:self.width/2;
+                            background:root.follow ? root.p.on-accent : #fff;
+                            animate x {duration:130ms; easing:ease-in-out;}
+                        }
+                    }
+                    TouchArea {
+                        accessible-role:checkbox;accessible-label:"跟随 ChatGPT 启动";
+                        accessible-checked:root.follow;
+                        accessible-action-default=>{root.act("follow");}
+                        mouse-cursor:pointer; clicked=>{root.act("follow");}
+                    }
+                }
+            }
+
+            Section {
+                p:root.p; s:root.s; title:"关于";
+                SettingRow {
+                    p:root.p; s:root.s; inset:root.pad; brand:true;
+                    title:"Codex Panes";
+                    detail:"v" + root.app-version + (root.update-status=="" || root.update-available || root.small
+                        ? "" : "  ·  " + root.update-status);
+                    reserve:root.small ? 0px : 104px*root.s;
+                    if !root.small: SmallButton {
+                        x:parent.width - root.pad - self.width; y:(parent.height - self.height)/2;
+                        p:root.p; s:root.s; caption:"检查更新"; enabled:!root.update-busy;
+                        triggered=>{root.act("check-update");}
+                    }
+                }
+                if root.small || root.update-available: VerticalLayout {
+                    padding-left:root.pad; padding-right:root.pad; padding-bottom:root.pad; spacing:10px;
+                    if root.update-status!="": Text {
+                        text:root.update-status; font-size:12px*root.s; color:root.p.sub; wrap:word-wrap;
+                    }
+                    if root.small: SmallButton {
+                        p:root.p; s:root.s; width:parent.width - 2*root.pad;
+                        caption:"检查更新"; enabled:!root.update-busy; triggered=>{root.act("check-update");}
+                    }
+                    if root.update-available && root.update-label!="": SmallButton {
+                        p:root.p; s:root.s; width:parent.width - 2*root.pad; primary:true;
+                        caption:root.update-label; enabled:!root.update-busy; triggered=>{root.act("install-update");}
+                    }
+                }
+            }
+            Rectangle {
+                height:36px*root.s;
+                Rectangle {
+                    x:0; width:112px*root.s; border-radius:9px;
+                    background:quit.pressed ? root.p.selected : quit.has-hover ? root.p.hover : transparent;
+                    property <color> tint: quit.has-hover ? (root.p.dark ? #f28b82 : #b3261e) : root.p.sub;
+                    SettingIcon {
+                        x:root.pad; y:(parent.height - self.height)/2; width:18px*root.s;height:self.width;
+                        kind:"exit"; ink:parent.tint;
+                    }
+                    Text {x:root.pad + 29px*root.s; text:"退出分栏";font-size:13px*root.s;vertical-alignment:center;color:parent.tint;}
+                    quit := TouchArea {
+                        mouse-cursor:pointer; accessible-role:button;accessible-label:"退出分栏";
+                        accessible-action-default=>{root.act("quit");}
+                        clicked=>{root.act("quit");}
+                    }
+                }
+            }
+        }
+    }
+    SlimScroll {
+        x:parent.width - self.width; y:scroll.y; height:scroll.height;
+        p:root.p;extent:scroll.content-height;offset<=>scroll.content-y;
+    }
+}

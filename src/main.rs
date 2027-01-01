@@ -12,10 +12,10 @@ mod updates;
 use appearance::Theme;
 use chrono::Local;
 use model::{Filter, State};
-use platform::{columns, Host, Native};
+use platform::{columns, Native};
 use preferences::Preferences;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use slint::{ComponentHandle, Model, Timer, TimerMode};
+use slint::{ComponentHandle, Timer, TimerMode};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -111,13 +111,12 @@ impl Controller {
             ui.set_notice("界面偏好无法保存，本次仍然有效。".into());
         }
     }
-    fn refresh(&mut self, ui: &Panel) {
+    fn refresh(&mut self) {
         if self.pending_catalog || self.native.is_none() {
             return;
         }
         self.pending_catalog = true;
         let events = self.events.clone();
-        ui.set_last_refresh("正在刷新…".into());
         std::thread::spawn(move || {
             let _ = events.send(Update::Catalog(catalog::read()));
         });
@@ -287,7 +286,7 @@ impl Controller {
                     self.error = false;
                     // A catalog snapshot already in flight may predate the archive.
                     self.discard_catalog = self.pending_catalog;
-                    self.refresh(ui);
+                    self.refresh();
                 }
                 Update::Activity(revision, activity) => {
                     if revision != self.catalog_revision || self.state.catalog.waiting_for_workspace
@@ -317,7 +316,7 @@ impl Controller {
                 Update::Catalog(result) => {
                     self.pending_catalog = false;
                     if std::mem::take(&mut self.discard_catalog) {
-                        self.refresh(ui);
+                        self.refresh();
                         continue;
                     }
                     self.next_catalog = Instant::now() + Duration::from_secs(8);
@@ -330,10 +329,9 @@ impl Controller {
                                 ui.set_notice("".into());
                                 self.error = false;
                             }
-                            let now = Local::now();
-                            self.state.refresh_time = format!("更新于 {}", now.format("%H:%M:%S"));
-                            if self.state.catalog != data || self.state.today != now.date_naive() {
-                                self.state.today = now.date_naive();
+                            let today = Local::now().date_naive();
+                            if self.state.catalog != data || self.state.today != today {
+                                self.state.today = today;
                                 let old_auto = self.state.prefs.auto_colors.clone();
                                 self.state.apply_catalog(data);
                                 self.catalog_revision = self.catalog_revision.wrapping_add(1);
@@ -354,19 +352,10 @@ impl Controller {
                                 }
                                 self.state.draw(ui);
                             }
-                            ui.set_last_refresh(
-                                format!(
-                                    "{} 条会话   {}",
-                                    ui.get_sessions().row_count(),
-                                    self.state.refresh_time
-                                )
-                                .into(),
-                            );
                         }
                         Err(msg) => {
                             self.error = true;
                             ui.set_notice(msg.into());
-                            ui.set_last_refresh("读取失败，请重试".into());
                         }
                     }
                 }
@@ -494,12 +483,8 @@ impl Controller {
             return;
         }
         self.size(ui, target.width as f64 / host.dpi);
-        let status = layout_label(&host, self.sidebar.is_some());
-        if ui.get_layout_status() != status {
-            ui.set_layout_status(status.into());
-        }
         if now >= self.next_catalog {
-            self.refresh(ui);
+            self.refresh();
         }
     }
     fn activate(&mut self, ui: &Panel, kind: &str, id: &str) {
@@ -614,7 +599,6 @@ impl Controller {
                     let _ = slint::quit_event_loop();
                 }
             }
-            "refresh" => self.refresh(ui),
             "follow" => {
                 let requested = !ui.get_follow_enabled();
                 if let Some(native) = self.native.as_mut() {
@@ -629,24 +613,8 @@ impl Controller {
                     ui.set_follow_enabled(requested);
                 }
             }
-            "sort" => {
-                self.state.prefs.old_first = !self.state.prefs.old_first;
-                self.state.conversations(ui);
-                ui.invoke_reset_scroll();
-                self.modified();
-            }
             _ => {}
         }
-    }
-}
-
-fn layout_label(host: &Host, has_width: bool) -> &'static str {
-    if host.viewport.is_some() {
-        "已同步 ChatGPT 侧栏滚动区"
-    } else if has_width {
-        "已按 ChatGPT 保存的侧栏宽度自动调整"
-    } else {
-        "已按窗口大小和字号自动调整"
     }
 }
 
