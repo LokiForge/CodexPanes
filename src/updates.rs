@@ -1,0 +1,290 @@
+//! Release metadata is public. No local configuration, thread data or Git
+//! credentials are needed. All HTTP work runs off the Slint thread.
+use reqwest::{blocking::Client, header::LOCATION, redirect};
+use semver::Version;
+use serde::Deserialize;
+use std::{io::Read, time::Duration};
+
+#[cfg(windows)]
+pub mod installer;
+
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+pub const LATEST: &str = "https://github.com/LokiForge/CodexPanes/releases/latest";
+const RELEASES: &str = "https://github.com/LokiForge/CodexPanes/releases";
+const API: &str = "https://api.github.com/repos/LokiForge/CodexPanes/releases/latest";
+#[cfg(windows)]
+const ASSET: &str = "CodexPanes.exe";
+#[cfg(target_os = "macos")]
+const ASSET: &str = "CodexPanes-macOS-arm64.zip";
+const MAX_METADATA: u64 = 512 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: Version,
+    pub digest: Option<String>,
+}
+
+impl Release {
+    pub fn label(&self) -> &'static str {
+        if self.digest.is_none() {
+            return "查看发布页";
+        }
+        if cfg!(windows) {
+            "更新并重启"
+        } else {
+            "下载新版"
+        }
+    }
+
+    pub fn page(&self) -> String {
+        format!("{RELEASES}/tag/v{}", self.version)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn mac_url(&self) -> String {
+        if self.digest.is_some() {
+            asset_url(&self.version)
+        } else {
+            self.page()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    state: String,
+    size: u64,
+    digest: Option<String>,
+    browser_download_url: String,
+}
+
+fn stable(tag: &str) -> Option<Version> {
+    let v = Version::parse(tag.strip_prefix('v')?).ok()?;
+    (v.pre.is_empty() && v.build.is_empty() && tag.len() <= 32).then_some(v)
+}
+
+fn asset_url(v: &Version) -> String {
+    format!("{RELEASES}/download/v{v}/{ASSET}")
+}
+
+pub(crate) fn allowed_link(url: &str) -> bool {
+    if url == LATEST || from_redirect(url).is_some() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some((tag, _)) = url
+        .strip_prefix(&format!("{RELEASES}/download/"))
+        .and_then(|s| s.split_once('/'))
+    {
+        return stable(tag).is_some_and(|v| asset_url(&v) == url);
+    }
+    false
+}
+
+fn sha256(value: &str) -> Option<String> {
+    let hex = value.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
+}
+
+fn from_api(bytes: &[u8]) -> Option<Release> {
+    let info: Metadata = serde_json::from_slice(bytes).ok()?;
+    if info.draft || info.prerelease {
+        return None;
+    }
+    let version = stable(&info.tag_name)?;
+    let url = asset_url(&version);
+    let digest = info
+        .assets
+        .iter()
+        .find(|a| {
+            a.name == ASSET && a.state == "uploaded" && a.size > 0 && a.browser_download_url == url
+        })
+        .and_then(|a| sha256(a.digest.as_deref()?));
+    Some(Release { version, digest })
+}
+
+fn from_redirect(url: &str) -> Option<Version> {
+    stable(url.strip_prefix(&format!("{RELEASES}/tag/"))?)
+}
+
+// GitHub may rate-limit the public API on a shared IP. Its release page
+// also lists the SHA-256 next to each asset. Only recognize the exact link
+// and matching digest control in one list item. Unknown markup fails closed.
+fn page_digest(html: &str, version: &Version) -> Option<String> {
+    let path = format!("href=\"/LokiForge/CodexPanes/releases/download/v{version}/{ASSET}\"");
+    let label = format!("aria-label=\"Copy to clipboard digest for {ASSET}\"");
+    let mut rows = html.split("</li>").filter(|s| s.contains(&path));
+    let row = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    let button = row
+        .split("<clipboard-copy")
+        .skip(1)
+        .filter_map(|s| s.split_once('>'))
+        .map(|(attrs, _)| attrs)
+        .find(|attrs| attrs.contains(&label))?;
+    let (_, value) = button.split_once("value=\"")?;
+    sha256(value.split_once('"')?.0)
+}
+
+fn client() -> Result<Client, ()> {
+    Client::builder()
+        .user_agent("CodexPanes")
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .redirect(redirect::Policy::none())
+        .build()
+        .map_err(|_| ())
+}
+
+fn metadata(client: &Client, url: &str) -> Option<Vec<u8>> {
+    let response = client.get(url).send().ok()?;
+    if !response.status().is_success()
+        || response.content_length().is_some_and(|n| n > MAX_METADATA)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_METADATA + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_METADATA).then_some(bytes)
+}
+
+fn latest(client: &Client) -> Option<Release> {
+    if let Some(release) = metadata(client, API).and_then(|b| from_api(&b)) {
+        return Some(release);
+    }
+    let response = client.head(LATEST).send().ok()?;
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let version = from_redirect(response.headers().get(LOCATION)?.to_str().ok()?)?;
+    let url = format!("{RELEASES}/expanded_assets/v{version}");
+    let digest = metadata(client, &url)
+        .and_then(|bytes| page_digest(std::str::from_utf8(&bytes).ok()?, &version));
+    Some(Release { version, digest })
+}
+
+pub fn check() -> Result<Option<Release>, ()> {
+    let release = latest(&client()?).ok_or(())?;
+    let installed = Version::parse(CURRENT).map_err(|_| ())?;
+    Ok((release.version > installed).then_some(release))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn release() -> serde_json::Value {
+        json!({
+          "tag_name":"v2.10.0","draft":false,"prerelease":false,
+          "assets":[{"name":ASSET,"state":"uploaded","size":1024,
+              "digest":format!("sha256:{}", "a".repeat(64)),
+              "browser_download_url":format!("{RELEASES}/download/v2.10.0/{ASSET}")}]
+        })
+    }
+
+    #[test]
+    fn compares_numeric_stable_versions_only() {
+        assert!(stable("v2.10.0").unwrap() > stable("v2.9.9").unwrap());
+        for tag in [
+            "2.4.0",
+            "v1",
+            "v2.4.0-rc.1",
+            "v2.4.0+test",
+            "v2.4.0/?fake",
+            "v01.2.3",
+        ] {
+            assert!(stable(tag).is_none());
+        }
+        for key in ["draft", "prerelease"] {
+            let mut item = release();
+            item[key] = json!(true);
+            assert!(from_api(item.to_string().as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn only_exact_platform_asset_with_matching_url_and_digest_is_actionable() {
+        assert!(from_api(release().to_string().as_bytes())
+            .unwrap()
+            .digest
+            .is_some());
+        for (k, v) in [
+            ("state", json!("starter")),
+            ("size", json!(0)),
+            ("name", json!("Other.exe")),
+            ("browser_download_url", json!("https://example.org/file")),
+            ("digest", json!("sha256:broken")),
+            ("digest", json!(null)),
+        ] {
+            let mut data = release();
+            data["assets"][0][k] = v;
+            let release = from_api(data.to_string().as_bytes()).unwrap();
+            assert!(release.digest.is_none());
+            assert_eq!(release.label(), "查看发布页");
+        }
+    }
+
+    #[test]
+    fn fallback_requires_exact_repo_and_corresponding_checksum() {
+        let v = from_redirect(&format!("{RELEASES}/tag/v2.5.0")).unwrap();
+        assert!(
+            from_redirect("https://github.com/another/CodexPanes/releases/tag/v2.5.0").is_none()
+        );
+        let link = format!(
+            r#"<li><a href="/LokiForge/CodexPanes/releases/download/v{v}/{ASSET}">File</a>"#
+        );
+        let hash = "c".repeat(64);
+        let checksum = format!(
+            r#"<clipboard-copy aria-label="Copy to clipboard digest for {ASSET}" value="sha256:{hash}"></clipboard-copy></li>"#
+        );
+        assert_eq!(page_digest(&format!("{link}{checksum}"), &v), Some(hash));
+        assert!(page_digest(&format!("{link}</li><li>{checksum}"), &v).is_none());
+        assert!(
+            page_digest(&format!("{link}{checksum}").replace(ASSET, "other.zip"), &v).is_none()
+        );
+        assert!(page_digest("Unknown layout", &v).is_none());
+    }
+
+    #[test]
+    fn release_links_are_restricted_to_this_repository() {
+        assert!(allowed_link(LATEST));
+        assert!(allowed_link(&format!("{RELEASES}/tag/v2.5.0")));
+        assert!(!allowed_link(&format!("{RELEASES}/tag/v2.5.0#redirect")));
+        assert!(!allowed_link(&format!(
+            "{RELEASES}/download/v2.5.0/Other.zip"
+        )));
+        assert!(!allowed_link("file://host/file"));
+        assert!(!allowed_link(
+            "https://github.com.example.org/LokiForge/CodexPanes/releases/latest"
+        ));
+    }
+
+    #[test]
+    #[ignore = "live check against the public project release, no download or install"]
+    fn public_release_check() {
+        let release = latest(&client().unwrap()).expect("could not check the project release");
+        println!(
+            "public stable v{}; platform package verified: {}",
+            release.version,
+            release.digest.is_some()
+        );
+        assert!(release.version.major > 0);
+    }
+}

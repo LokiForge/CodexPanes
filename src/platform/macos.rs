@@ -35,6 +35,7 @@ extern "C" {
     fn cp_macos_place(owner: *mut c_void, rect: Rect);
     fn cp_macos_hide(owner: *mut c_void);
     fn cp_macos_open(owner: *mut c_void, url: *const c_char) -> u8;
+    fn cp_macos_open_update(url: *const c_char) -> u8;
     fn cp_macos_archive_cli(owner: *mut c_void, buffer: *mut c_char, capacity: usize) -> u8;
     fn cp_macos_system_dark() -> u8;
     fn cp_macos_action(owner: *mut c_void) -> u8;
@@ -118,6 +119,17 @@ impl Native {
         };
         // NSWorkspace resolves the request asynchronously.
         unsafe { cp_macos_open(self.owner, url.as_ptr()) != 0 }
+    }
+
+    /// Keep browser links separate from the desktop-only codex:// handler.
+    pub fn open_update(&self, url: &str) -> bool {
+        if !crate::updates::allowed_link(url) {
+            return false;
+        }
+        let Ok(url) = CString::new(url) else {
+            return false;
+        };
+        unsafe { cp_macos_open_update(url.as_ptr()) != 0 }
     }
 
     /// Resolve afresh for each archive request. Never search PATH or another installation.

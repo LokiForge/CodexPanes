@@ -33,6 +33,11 @@ struct Watch {
 }
 
 impl ArchiveChecks {
+    #[cfg(windows)]
+    pub fn safe_to_restart(&self) -> bool {
+        self.0.try_lock().is_ok_and(|items| items.is_empty())
+    }
+
     pub fn pending(&self) -> bool {
         self.0.try_lock().is_ok_and(|items| !items.is_empty())
     }

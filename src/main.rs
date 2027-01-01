@@ -8,6 +8,7 @@ mod check;
 mod model;
 mod platform;
 mod preferences;
+mod updates;
 use appearance::Theme;
 use chrono::Local;
 use model::{Filter, State};
@@ -28,6 +29,9 @@ enum Update {
     Catalog(Result<catalog::Catalog, String>),
     Archived(String, Result<(), String>),
     ArchivePathChanged,
+    ReleaseChecked(Result<Option<updates::Release>, ()>),
+    #[cfg(windows)]
+    ReleaseDownloaded(Result<updates::installer::Staged, &'static str>),
 }
 
 struct Controller {
@@ -54,6 +58,12 @@ struct Controller {
     next_archive_check: Instant,
     next_host: Instant,
     next_login_check: Instant,
+    next_release_check: Instant,
+    release: Option<updates::Release>,
+    #[cfg(windows)]
+    installed_image: Option<updates::installer::ImageId>,
+    #[cfg(windows)]
+    ready_update: Option<updates::installer::Staged>,
     error: bool,
 }
 
@@ -83,6 +93,12 @@ impl Controller {
             next_archive_check: Instant::now(),
             next_host: Instant::now(),
             next_login_check: Instant::now(),
+            next_release_check: Instant::now() + Duration::from_secs(5),
+            release: None,
+            #[cfg(windows)]
+            installed_image: None,
+            #[cfg(windows)]
+            ready_update: None,
             dirty: None,
             error: false,
         }
@@ -108,9 +124,141 @@ impl Controller {
             let _ = events.send(Update::Catalog(catalog::read()));
         });
     }
+    fn check_release(&mut self, ui: &Panel) {
+        if ui.get_update_busy() || self.native.is_none() {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            self.ready_update = None;
+        }
+        self.next_release_check = Instant::now() + Duration::from_secs(24 * 60 * 60);
+        ui.set_update_busy(true);
+        ui.set_update_status("正在检查更新…".into());
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let _ = events.send(Update::ReleaseChecked(updates::check()));
+        });
+    }
+    fn release_checked(&mut self, ui: &Panel, result: Result<Option<updates::Release>, ()>) {
+        ui.set_update_busy(false);
+        match result {
+            Ok(value) => {
+                self.release = value;
+                ui.set_update_available(self.release.is_some());
+                if let Some(release) = &self.release {
+                    let suffix = if release.digest.is_none() {
+                        "，请查看发布页确认安装包"
+                    } else {
+                        ""
+                    };
+                    ui.set_update_status(format!("发现新版本 {}{suffix}", release.version).into());
+                    ui.set_update_label(release.label().into());
+                } else {
+                    ui.set_update_status("已是最新版本".into());
+                    ui.set_update_label("".into());
+                }
+            }
+            Err(()) => {
+                self.release = None;
+                ui.set_update_available(false);
+                ui.set_update_label("".into());
+                ui.set_update_status("检查失败，请检查网络后重试。".into());
+                self.next_release_check = Instant::now() + Duration::from_secs(60 * 60);
+            }
+        }
+    }
+    fn install_release(&mut self, ui: &Panel) {
+        if ui.get_update_busy() {
+            return;
+        }
+        #[cfg(windows)]
+        if self.ready_update.is_some() {
+            ui.set_update_busy(true);
+            self.finish_update(ui, true);
+            return;
+        }
+        let (Some(native), Some(release)) = (&self.native, &self.release) else {
+            return;
+        };
+        #[cfg(windows)]
+        if release.digest.is_some() {
+            ui.set_update_busy(true);
+            ui.set_update_status("正在下载并校验更新…".into());
+            let events = self.events.clone();
+            let release = release.clone();
+            let original = self.installed_image;
+            std::thread::spawn(move || {
+                let _ = events.send(Update::ReleaseDownloaded(
+                    updates::installer::Staged::download(&release, original),
+                ));
+            });
+            return;
+        }
+        #[cfg(windows)]
+        let url = release.page();
+        #[cfg(target_os = "macos")]
+        let url = release.mac_url();
+        if !native.open_update(&url) {
+            ui.set_update_status("无法打开浏览器，请从 GitHub 发布页下载。".into());
+        }
+    }
+    #[cfg(windows)]
+    fn finish_update(&mut self, ui: &Panel, confirmed: bool) {
+        if self.ready_update.is_none() || !ui.get_update_busy() {
+            return;
+        }
+        if !ui.get_archiving_id().is_empty()
+            || self
+                .archive_worker
+                .as_ref()
+                .is_some_and(|w| !w.is_finished())
+        {
+            ui.set_update_status("下载完成，归档结束后重启分栏。".into());
+            return;
+        }
+        if !confirmed && !self.archive_checks.safe_to_restart() {
+            ui.set_update_busy(false);
+            ui.set_update_status("原窗口仍持有归档会话。重启会结束归档路径校正。".into());
+            ui.set_update_label("仍要更新并重启".into());
+            return;
+        }
+        let Some(package) = self.ready_update.take() else {
+            return;
+        };
+        ui.set_update_label("更新并重启".into());
+        if self.dirty.is_some() {
+            if self.state.prefs.save().is_err() {
+                ui.set_update_busy(false);
+                ui.set_update_status("未能保存分栏设置，已取消更新。".into());
+                return;
+            }
+            self.dirty = None;
+        }
+        match package.restart() {
+            Ok(()) => {
+                let _ = slint::quit_event_loop();
+            }
+            Err(message) => {
+                ui.set_update_busy(false);
+                ui.set_update_status(message.into());
+                ui.set_notice(message.into());
+            }
+        }
+    }
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Update::ReleaseChecked(result) => self.release_checked(ui, result),
+                #[cfg(windows)]
+                Update::ReleaseDownloaded(result) => match result {
+                    Ok(package) => self.ready_update = Some(package),
+                    Err(message) => {
+                        ui.set_update_busy(false);
+                        ui.set_update_status(message.into());
+                        ui.set_notice(message.into());
+                    }
+                },
                 Update::ArchivePathChanged => {
                     ui.set_notice("会话已归档，但原窗口又写入了旧路径，可能无法取消归档。".into());
                 }
@@ -236,7 +384,12 @@ impl Controller {
     }
     fn tick(&mut self, ui: &Panel) {
         self.poll(ui);
+        #[cfg(windows)]
+        self.finish_update(ui, false);
         let now = Instant::now();
+        if self.visible && now >= self.next_release_check {
+            self.check_release(ui);
+        }
         if now >= self.next_archive_check {
             self.next_archive_check = now + Duration::from_secs(2);
             if self.archive_checks.pending() {
@@ -401,6 +554,8 @@ impl Controller {
 
     fn action(&mut self, ui: &Panel, kind: &str, id: &str) {
         match kind {
+            "check-update" => self.check_release(ui),
+            "install-update" => self.install_release(ui),
             "archive" => self.archive(ui, id),
             "palette" => {
                 self.state.picker = id.into();
@@ -489,6 +644,7 @@ fn layout_label(host: &Host, has_width: bool) -> &'static str {
 }
 
 fn bind(ui: &Panel, controller: Rc<RefCell<Controller>>) {
+    ui.set_app_version(updates::CURRENT.into());
     let weak = ui.as_weak();
     let state = controller.clone();
     ui.on_action(move |kind, id| {
@@ -529,6 +685,16 @@ fn raw_handle(ui: &Panel) -> Option<usize> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|s| s == "--after-update") {
+        if let Some(pid) = args
+            .get(2)
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u32>().ok())
+        {
+            updates::installer::wait_for_previous(pid);
+        }
+    }
     #[cfg(windows)]
     if let [_, option] = args.as_slice() {
         if option == "--enable-follow" || option == "--disable-follow" {
@@ -577,6 +743,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = Controller::demo(state);
     if !probe {
         app.sidebar = catalog::sidebar_width();
+        #[cfg(windows)]
+        {
+            app.installed_image = updates::installer::ImageId::current();
+        }
     }
     app.theme = theme;
     let app = Rc::new(RefCell::new(app));

@@ -62,6 +62,7 @@ cat target/panes-check/check.txt
 | 分栏、行、图标与交互 | [ui/](../ui/) · [视图模型](../src/model.rs) |
 | 工作区、项目、筛选和会话状态 | [会话目录](../src/catalog.rs) · [任务状态](../src/catalog/activity.rs) |
 | 归档与恢复保护 | [归档调用](../src/archive.rs) · [写锁备份](../src/archive/locks.rs) · [路径校正](../src/catalog/archive_paths.rs) |
+| 更新检测与 Windows 原地升级 | [正式版与平台附件](../src/updates.rs) · [校验、替换与重启](../src/updates/installer.rs) |
 | 主题、布局与偏好 | [外观](../src/appearance.rs) · [偏好](../src/preferences.rs) · [布局用例](../shared/layout-cases.json) |
 | 系统集成 | [平台适配](../src/platform/) · [Mac 桥接](../macOS/Bridge.m) · [构建配置](../build.rs) |
 | 首页示意图和界面预览 | [功能总览 SVG](images/overview.svg) · [模拟界面与检查](../src/check.rs) |
@@ -73,5 +74,9 @@ cat target/panes-check/check.txt
 [GitHub Actions](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml) 在推送到 `main`、提交拉取请求或手动触发时构建两个平台。成功后，`Windows-x64` 包含单个 EXE，`macOS-arm64` 包含 Mac 压缩包。工作流上传 Artifacts，不会自动创建 [GitHub Release](https://github.com/LokiForge/CodexPanes/releases)。
 
 发布新版本时，核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [macOS/Info.plist](../macOS/Info.plist) 的版本信息。Windows 下载链接依赖 Release 附件名 `CodexPanes.exe`。不要把构建产物提交到源码分支。
+
+更新检测识别 `v主版本.次版本.修订号` 格式的正式发布。若要在 Mac 分栏中提供直接下载，请把构建产物内的 `CodexPanes-macOS-arm64.zip` 作为同名 Release 附件上传。只有 Actions 产物时，请在发布说明中给出该次构建的链接。
+
+日常测试与 `--check` 使用模拟数据。需要核对 GitHub 实际响应时，可单独运行 `cargo test --release --locked updates:: -- --ignored --nocapture`。该检查会联网，Windows 上还会下载最新正式版以核对摘要，不安装或执行下载的程序。
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

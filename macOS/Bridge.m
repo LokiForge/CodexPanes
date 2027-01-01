@@ -773,6 +773,17 @@ uint8_t cp_macos_open(void *context, const char *url) {
     }
 }
 
+// Rust validates the exact release route before calling this browser-only bridge.
+uint8_t cp_macos_open_update(const char *url) {
+    @autoreleasepool {
+        if (!url || !NSThread.isMainThread) return 0;
+        NSString *link = [NSString stringWithUTF8String:url];
+        if (![link hasPrefix:@"https://github.com/LokiForge/CodexPanes/releases/"]) return 0;
+        NSURL *target = [NSURL URLWithString:link];
+        return target && [NSWorkspace.sharedWorkspace openURL:target];
+    }
+}
+
 uint8_t cp_macos_archive_cli(void *context, char *buffer, size_t capacity) {
     @autoreleasepool {
         if (!context || !buffer || !capacity || !NSThread.isMainThread) return 0;

@@ -3,6 +3,30 @@ import {Palette, Entry, Chat, Swatch, Action, Icon, SlimScroll} from "parts.slin
 import {ProjectRow, ChatRow} from "rows.slint";
 export { Palette, Entry, Chat, Swatch }
 
+component UpdateButton inherits Rectangle {
+    in property <Palette> p;
+    in property <string> caption;
+    in property <bool> primary;
+    in property <bool> enabled;
+    callback triggered();
+    accessible-role:button;
+    accessible-label:caption;
+    accessible-enabled:enabled;
+    accessible-action-default=>{if root.enabled {root.triggered();}}
+    border-radius:7px;
+    opacity:enabled ? 1 : 0.55;
+    background:primary ? (hit.pressed ? p.accent.darker(12%) : hit.has-hover ? p.accent.brighter(6%) : p.accent)
+                       : hit.pressed ? p.selected : hit.has-hover ? p.hover : p.field;
+    Text {
+        text:root.caption; color:root.primary ? root.p.on-accent : root.p.ink;
+        font-size:13px; horizontal-alignment:center; vertical-alignment:center; overflow:elide;
+    }
+    hit := TouchArea {
+        enabled:root.enabled; mouse-cursor:pointer;
+        clicked=>{if root.enabled {root.triggered();}}
+    }
+}
+
 export component Panel inherits Window {
     title: "Codex Panes";
     no-frame: true;
@@ -27,6 +51,11 @@ export component Panel inherits Window {
     in property <bool> waiting-for-workspace;
     in property <bool> oldest;
     in property <bool> follow-enabled;
+    in property <string> app-version;
+    in property <string> update-status;
+    in property <string> update-label;
+    in property <bool> update-available;
+    in property <bool> update-busy;
     in property <bool> compact;
     in property <bool> pause-indicators;
     in property <bool> narrow;
@@ -115,7 +144,18 @@ export component Panel inherits Window {
                         spacing:root.tight?1px:4px;
                         Action { p:root.p;kind:"new";label:"新建会话";triggered=>{root.action("new","");} }
                         Action { p:root.p;kind:"search";label:"搜索会话";triggered=>{root.search();} }
-                        Action { p:root.p;kind:"settings";label:"分栏设置";triggered=>{root.settings=true;panel-focus.focus();} }
+                        Rectangle {
+                            Action {
+                                p:root.p; kind:"settings";
+                                label:root.update-available ? "分栏设置，有新版本" : "分栏设置";
+                                triggered=>{root.settings=true;panel-focus.focus();}
+                            }
+                            if root.update-available: Rectangle {
+                                width:8px; height:8px; x:parent.width - self.width - 1px; y:2px;
+                                border-radius:4px; background:root.p.accent;
+                                border-width:1px; border-color:root.p.bg;
+                            }
+                        }
                         Action { p:root.p;kind:"minus";label:"收起";triggered=>{root.action("collapse","");} }
                     }
                     Rectangle {
@@ -250,6 +290,26 @@ export component Panel inherits Window {
                     Text {text:root.last-refresh;font-size:12px;color:root.p.muted;wrap:word-wrap;}
                     Rectangle {height:1px;background:root.p.line;}
                     Action {p:root.p;caption:"恢复默认分栏比例";label:self.caption;height:32px;triggered=>{root.resize-pane(0);}}
+                    Rectangle {height:1px;background:root.p.line;}
+                    HorizontalLayout {
+                        height:32px; spacing:6px;
+                        Text {
+                            text:(root.width < 240px ? "版本 " : "当前版本 ") + root.app-version;
+                            color:root.p.ink; font-size:13px; vertical-alignment:center; overflow:elide;
+                        }
+                        UpdateButton {
+                            p:root.p; width:82px; caption:"检查更新"; enabled:!root.update-busy;
+                            triggered=>{root.action("check-update","");}
+                        }
+                    }
+                    if root.update-status!="": Text {
+                        text:root.update-status; font-size:12px; color:root.p.sub; wrap:word-wrap;
+                    }
+                    if root.update-available && root.update-label!="": UpdateButton {
+                        p:root.p; height:34px; caption:root.update-label; primary:true;
+                        enabled:!root.update-busy; triggered=>{root.action("install-update","");}
+                    }
+                    Rectangle {height:1px;background:root.p.line;}
                     Action {p:root.p;caption:"退出分栏";label:self.caption;height:32px;triggered=>{root.action("quit","");}}
                 }
             }

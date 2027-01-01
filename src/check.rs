@@ -790,7 +790,63 @@ fn exercise(output: &Path) -> Check {
         "close and clear search",
     )?;
 
+    // Synthetic status changes exercise the badge and settings. Never query
+    // GitHub or start an update from the offline UI checks.
+    require(
+        ui.get_app_version() == crate::updates::CURRENT,
+        "displayed version mismatch",
+    )?;
+    action("check-update", "");
+    require(
+        !ui.get_update_busy(),
+        "offline checks attempted a live update",
+    )?;
+    let newest = crate::updates::Release {
+        version: semver::Version::new(2, 5, 0),
+        digest: Some("a".repeat(64)),
+    };
+    events.send(crate::Update::ReleaseChecked(Ok(Some(newest.clone()))))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        ui.get_update_available()
+            && !ui.get_update_busy()
+            && ui.get_update_label() == newest.label(),
+        "new release indicator or action missing",
+    )?;
+    preview(&window, output, "update-badge.png")?;
     ui.set_settings(true);
+    preview(&window, output, "update-ready.png")?;
+    resize(210, 480);
+    preview(&window, output, "update-narrow.png")?;
+    resize(480, 716);
+    action("install-update", "");
+    require(!ui.get_update_busy(), "demo must not install anything")?;
+    events.send(crate::Update::ReleaseChecked(Ok(Some(
+        crate::updates::Release {
+            digest: None,
+            ..newest
+        },
+    ))))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        ui.get_update_label() == "查看发布页",
+        "missing asset advertised as installable",
+    )?;
+    events.send(crate::Update::ReleaseChecked(Err(())))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        !ui.get_update_available()
+            && ui.get_update_label().is_empty()
+            && !ui.get_update_busy()
+            && ui.get_update_status().contains("失败"),
+        "failed check must not leave a stale download action",
+    )?;
+    events.send(crate::Update::ReleaseChecked(Ok(None)))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        !ui.get_update_available() && ui.get_update_label().is_empty(),
+        "current version kept upgrade button",
+    )?;
     preview(&window, output, "settings.png")?;
     action("sort", "");
     require(
@@ -1027,7 +1083,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar and project row actions in wide and narrow views passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-two PNG previews\n"
+                "Update badge, version and release actions passed offline\n",
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-five PNG previews\n"
             ))?;
             Ok(())
         }

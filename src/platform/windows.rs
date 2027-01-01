@@ -580,6 +580,23 @@ impl Native {
         }
     }
 
+    pub fn open_update(&self, url: &str) -> bool {
+        if !crate::updates::allowed_link(url) {
+            return false;
+        }
+        unsafe {
+            ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(url).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            ) as isize
+                > 32
+        }
+    }
+
     pub fn archive_cli(&self) -> Option<std::path::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         let client = self.client.as_ref()?;

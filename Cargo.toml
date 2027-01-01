@@ -1,6 +1,6 @@
 [package]
 name = "codex-panes"
-version = "2.3.5"
+version = "2.4.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
@@ -20,11 +20,15 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 percent-encoding = "2"
 png = "0.18"
+semver = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls", "system-proxy"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10"
+tempfile = "3"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Registry",
     "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Shell",
