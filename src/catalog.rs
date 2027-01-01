@@ -27,14 +27,6 @@ pub struct Project {
     pub collapsed: bool,
 }
 
-const CHATGPT_PROJECT: &str = "chatgpt:project:";
-
-impl Project {
-    pub fn is_chatgpt(&self) -> bool {
-        self.id.starts_with(CHATGPT_PROJECT)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Chat {
     pub id: String,
@@ -383,11 +375,6 @@ fn bound_owner(db: &Connection, prefs: &Connection, scope: &str) -> SqlResult<Op
     Ok(Some(pair))
 }
 
-struct Workspace {
-    owner: Owner,
-    scope: Option<String>,
-}
-
 // Re-read the native scope on every refresh, including during a draft. Never
 // fall back to a different launch thread when the renderer has an active owner.
 fn workspace_owner(
@@ -395,14 +382,12 @@ fn workspace_owner(
     fields: &HashSet<String>,
     prefs: Option<&Connection>,
     thread: Option<&str>,
-) -> SqlResult<Option<Workspace>> {
-    let legacy =
-        |id: Option<&str>| Ok(owner(db, fields, id)?.map(|owner| Workspace { owner, scope: None }));
+) -> SqlResult<Option<Owner>> {
     let Some(prefs) = prefs else {
-        return legacy(thread);
+        return owner(db, fields, thread);
     };
     if !columns(prefs, "settings")?.contains("scope") {
-        return legacy(thread);
+        return owner(db, fields, thread);
     }
     let mut stmt = prefs.prepare(
         "SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner' LIMIT 2",
@@ -411,7 +396,7 @@ fn workspace_owner(
     let Some(row) = rows.next()? else {
         // Legacy desktops have no renderer marker.
         let route = last_workspace(db, prefs, None)?;
-        return legacy(route.as_deref().or(thread));
+        return owner(db, fields, route.as_deref().or(thread));
     };
     let Some(token) = row
         .get_ref(0)?
@@ -431,21 +416,18 @@ fn workspace_owner(
     }
     let scope = format!("electron-owner-atoms:{token}");
     let bound = bound_owner(db, prefs, &scope)?;
-    let pair = if let Some(id) = last_workspace(db, prefs, Some(&scope))? {
+    if let Some(id) = last_workspace(db, prefs, Some(&scope))? {
         let route = owner(db, fields, Some(&id))?;
         // Opening a project chat created by another user must not switch the
         // active user, expose their standalone chats, or unlock their archives.
-        match (&bound, &route) {
-            (Some(active), Some(selected)) if active[0] == selected[0] => bound,
-            _ => route,
+        if let (Some(active), Some(selected)) = (&bound, &route) {
+            if active[0] == selected[0] {
+                return Ok(bound);
+            }
         }
-    } else {
-        bound
-    };
-    Ok(pair.map(|owner| Workspace {
-        owner,
-        scope: Some(scope),
-    }))
+        return Ok(route);
+    }
+    Ok(bound)
 }
 
 pub fn sidebar_width() -> Option<f64> {
@@ -454,9 +436,8 @@ pub fn sidebar_width() -> Option<f64> {
     width(&prefs, || {
         let db = open(&state_file(&home), 100).ok()?;
         let fields = columns(&db, "threads").ok()?;
-        let [account, _] = workspace_owner(&db, &fields, Some(&prefs), launch_thread().as_deref())
-            .ok()??
-            .owner;
+        let [account, _] =
+            workspace_owner(&db, &fields, Some(&prefs), launch_thread().as_deref()).ok()??;
         Some(account)
     })
     .ok()?
@@ -515,21 +496,10 @@ fn items(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().into_iter().flatten()
 }
 
-fn local_mappings(settings: &Value) -> impl Iterator<Item = &Value> {
-    items(&settings["app-server-project-id-by-legacy-project-id-by-host"])
-        .filter(|(host, _)| *host == "local" || host.starts_with("local:"))
-        .map(|(_, mappings)| mappings)
-}
-
-fn sidebar_order(prefs: &Connection, scope: &str) -> SqlResult<Value> {
-    let column = scope_column(prefs)?;
-    let mut stmt = prefs.prepare(&format!(
-        "SELECT key, value FROM settings WHERE {column}=? AND key IN
-        ('unified-sidebar-pinned-order-v1','unified-sidebar-project-order-v1')"
-    ))?;
-    let mut order = serde_json::json!({});
-    merge_settings(&mut order, stmt.query([scope])?)?;
-    Ok(order)
+fn project_keys(value: &Value) -> impl Iterator<Item = &str> {
+    strings(value)
+        .filter_map(|s| s.strip_prefix("codex:project:"))
+        .filter(|s| !s.is_empty())
 }
 
 fn shared_sidebar(prefs: &Connection) -> SqlResult<Value> {
@@ -744,20 +714,10 @@ fn path_key(path: &str) -> String {
 }
 
 #[derive(Default)]
-struct Layout {
-    custom: Value,
-    order: Value,
-    borrowed: bool,
-}
-
-#[derive(Default)]
 struct Projects {
     projects: Vec<Project>,
     by_key: HashMap<String, usize>,
     by_path: HashMap<String, usize>,
-    // ChatGPT projects have no directory and cannot own a local thread by cwd.
-    chatgpt: HashMap<String, usize>,
-    chatgpt_pins: Vec<usize>,
 }
 
 impl Projects {
@@ -854,7 +814,12 @@ impl Projects {
                 }
             }
         }
-        for mappings in local_mappings(settings) {
+        for (host, mappings) in
+            items(&settings["app-server-project-id-by-legacy-project-id-by-host"])
+        {
+            if host != "local" && !host.starts_with("local:") {
+                continue;
+            }
             for (legacy, current) in items(mappings) {
                 let Some(current) = current.as_str() else {
                     continue;
@@ -921,156 +886,49 @@ impl Projects {
             .map(|(_, index)| *index)
     }
 
-    // The new tables can exist before every legacy folder has migrated.
-    // Require a reference in the current sidebar. A mapping whose destination
-    // has disappeared is a stale entry, not a reason to revive a deleted folder.
-    fn add_unmigrated(&mut self, settings: &Value, custom: &Value, order: &Value) {
-        let references = custom["sections"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|s| strings(&s["itemKeys"]))
-            .chain(strings(&order["unified-sidebar-pinned-order-v1"]))
-            .chain(strings(&order["unified-sidebar-project-order-v1"]));
-        for key in references.filter_map(|s| s.strip_prefix("codex:project:")) {
-            if key.is_empty()
-                || self.by_key.contains_key(key)
-                || local_mappings(settings).any(|map| map.get(key).is_some())
-            {
-                continue;
-            }
-            let project = &settings["local-projects"][key];
-            for path in strings(&project["rootPaths"]) {
-                self.add(key, project["name"].as_str().unwrap_or(""), path);
-            }
-        }
-    }
-
-    fn read_chatgpt(&mut self, prefs: &Connection, scope: &str, account: &str) -> SqlResult<()> {
-        // An empty v2 cache is authoritative. Falling through to v1 can bring
-        // deleted projects back. Never read names from a borrowed layout.
-        let mut stmt = prefs.prepare(
-            "SELECT value FROM settings WHERE scope=? AND key IN
-             ('chatgpt-sidebar-state-v2','chatgpt-sidebar-state-v1')
-             ORDER BY key DESC LIMIT 1",
-        )?;
-        let mut rows = stmt.query([scope])?;
-        let Some(row) = rows.next()? else {
-            return Ok(());
-        };
-        let Some(state) = row
-            .get_ref(0)?
-            .as_str()
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        else {
-            return Ok(());
-        };
-        for field in ["pinnedProjects", "projects"] {
-            for project in state[account][field].as_array().into_iter().flatten() {
-                let (Some(id), Some(name)) = (project["id"].as_str(), project["name"].as_str())
-                else {
-                    continue;
-                };
-                let name = name.trim();
-                if id.trim().is_empty() || id.chars().any(char::is_control) || name.is_empty() {
-                    continue;
-                }
-                let key = format!("{CHATGPT_PROJECT}{id}");
-                if self.chatgpt.contains_key(&key) {
-                    continue;
-                }
-                let index = self.projects.len();
-                self.chatgpt.insert(key.clone(), index);
-                if field == "pinnedProjects" {
-                    self.chatgpt_pins.push(index);
-                }
-                self.projects.push(Project {
-                    id: key,
-                    name: name.into(),
-                    ..Project::default()
-                });
-            }
-        }
-        Ok(())
-    }
-
-    fn sidebar_index(&self, key: &str) -> Option<usize> {
-        if let Some(id) = key
-            .strip_prefix("codex:project:")
-            .filter(|id| !id.is_empty())
-        {
-            self.by_key.get(id).copied()
-        } else {
-            self.chatgpt.get(key).copied()
-        }
-    }
-
-    // Local folders are shared on this computer. A workspace with an empty section
+    // Projects are local to this computer. A workspace with an empty section
     // store must not wipe out the one usable layout for these same projects.
     // Resolve project aliases first, ignore chat-only or stale sections, and
     // never concatenate independent layouts or use them to select chat titles.
-    fn read_layout(
-        &mut self,
+    fn apply_layout(
+        &self,
         prefs: &Connection,
-        workspace: Option<&Workspace>,
-        settings: &Value,
-    ) -> SqlResult<Layout> {
+        account: Option<&str>,
+        settings: &mut Value,
+    ) -> SqlResult<()> {
         let configs = section_configs(prefs)?;
-        let current = workspace.and_then(|ws| {
-            let mut matches = configs.iter().filter(|(key, scope, _)| {
-                key == &ws.owner[0] && ws.scope.as_ref().is_none_or(|s| s == scope)
-            });
+        let current = account.and_then(|id| {
+            let mut matches = configs.iter().filter(|(key, _, _)| key == id);
             let first = matches.next()?;
             matches.next().is_none().then_some(first)
         });
-        let active_scope = workspace
-            .and_then(|ws| ws.scope.as_deref())
-            .or_else(|| current.map(|(_, scope, _)| scope.as_str()));
-        let mut order = Value::Null;
-        if let (Some(ws), Some(scope)) = (workspace, active_scope) {
-            order = sidebar_order(prefs, scope)?;
-            let custom = current.map(|(_, _, config)| config).unwrap_or(&Value::Null);
-            self.add_unmigrated(settings, custom, &order);
-            if !scope.trim().is_empty() && scope != "global" {
-                self.read_chatgpt(prefs, scope, &ws.owner[0])?;
-            }
-        }
-        let usable = |config: &Value, own: bool| {
+        let usable = |config: &Value| {
             config["sections"].as_array().is_some_and(|sections| {
                 sections.iter().any(|section| {
                     section["id"].as_str().is_some_and(|id| !id.is_empty())
-                        && strings(&section["itemKeys"])
-                            .filter_map(|key| self.sidebar_index(key))
-                            .any(|i| own || !self.projects[i].is_chatgpt())
+                        && project_keys(&section["itemKeys"])
+                            .any(|key| self.by_key.contains_key(key))
                 })
             })
         };
-        let mut candidates = configs
-            .iter()
-            .filter(|(_, _, config)| usable(config, false));
+        let mut candidates = configs.iter().filter(|(_, _, config)| usable(config));
         let unique = candidates.next().filter(|_| candidates.next().is_none());
-        let layout = current
-            .filter(|(_, _, v)| usable(v, true))
-            .or(unique)
-            .or(current);
-        if let Some((_, scope, _)) = layout {
-            if self.chatgpt.is_empty() && Some(scope.as_str()) != active_scope {
-                order = sidebar_order(prefs, scope)?;
-            }
-        }
-        Ok(Layout {
-            custom: layout
-                .map(|(_, _, config)| config.clone())
-                .unwrap_or_default(),
-            order,
-            borrowed: layout != current,
-        })
+        let Some((_, scope, config)) = current.filter(|(_, _, v)| usable(v)).or(unique).or(current)
+        else {
+            return Ok(());
+        };
+        let column = scope_column(prefs)?;
+        let mut stmt = prefs.prepare(&format!(
+            "SELECT key, value FROM settings WHERE {column}=? AND key IN
+            ('unified-sidebar-pinned-order-v1','unified-sidebar-project-order-v1')"
+        ))?;
+        merge_settings(settings, stmt.query([scope])?)?;
+        settings["custom"] = config.clone();
+        Ok(())
     }
 
-    fn ordered(&self, settings: &Value, layout: &Layout) -> Vec<Project> {
-        let custom = &layout.custom;
-        let order = &layout.order;
+    fn ordered(&self, settings: &Value) -> Vec<Project> {
+        let custom = &settings["custom"];
         let folded: HashSet<_> = strings(&custom["collapsedSectionIds"]).collect();
         let mut shown = HashSet::new();
         let mut projects = Vec::new();
@@ -1086,12 +944,7 @@ impl Projects {
                 projects.push(project);
             }
         };
-        let show_index = |key: &str| self.sidebar_index(key);
-        // Only local folders may inherit another workspace's sections.
-        let section_index = |key: &str| {
-            show_index(key).filter(|&i| !layout.borrowed || !self.projects[i].is_chatgpt())
-        };
-        let local = |key: &str| self.by_key.get(key).copied();
+        let show_index = |key: &str| self.by_key.get(key).copied();
         let sections = custom["sections"]
             .as_array()
             .map(Vec::as_slice)
@@ -1100,14 +953,10 @@ impl Projects {
         // empty, mention just chats, or omit a recently pinned local project.
         // Resolve both lists to project indices before comparing legacy IDs.
         let membership = &settings["pinned-project-ids"];
-        let pinned: Vec<_> = strings(membership)
-            .filter_map(local)
-            .chain(self.chatgpt_pins.iter().copied())
-            .collect();
-        for index in strings(&order["unified-sidebar-pinned-order-v1"]).filter_map(show_index) {
-            if (!membership.is_array() && !self.projects[index].is_chatgpt())
-                || pinned.contains(&index)
-            {
+        let pinned: Vec<_> = strings(membership).filter_map(show_index).collect();
+        let order = project_keys(&settings["unified-sidebar-pinned-order-v1"]);
+        for index in order.filter_map(show_index) {
+            if !membership.is_array() || pinned.contains(&index) {
                 show(index, "pinned", "已置顶");
             }
         }
@@ -1115,8 +964,8 @@ impl Projects {
         let grouped: HashSet<_> = sections
             .iter()
             .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
-            .flat_map(|s| strings(&s["itemKeys"]))
-            .filter_map(section_index)
+            .flat_map(|s| project_keys(&s["itemKeys"]))
+            .filter_map(show_index)
             .collect();
         for index in pinned {
             if !grouped.contains(&index) {
@@ -1139,14 +988,13 @@ impl Projects {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("自定义分区");
             let group = format!("custom:{id}");
-            for index in strings(&section["itemKeys"]).filter_map(section_index) {
+            for index in project_keys(&section["itemKeys"]).filter_map(show_index) {
                 show(index, &group, name);
             }
         }
-        let normal = strings(&order["unified-sidebar-project-order-v1"])
-            .filter_map(show_index)
-            .chain(strings(&settings["project-order"]).filter_map(local));
-        for index in normal.chain(0..self.projects.len()) {
+        let normal = project_keys(&settings["unified-sidebar-project-order-v1"])
+            .chain(strings(&settings["project-order"]));
+        for index in normal.filter_map(show_index).chain(0..self.projects.len()) {
             show(index, "projects", "项目");
         }
         projects
@@ -1159,24 +1007,20 @@ fn load(db: &Connection, prefs: Option<&Connection>, thread: Option<&str>) -> Sq
         return Err(rusqlite::Error::InvalidQuery);
     }
     let identity = workspace_owner(db, &fields, prefs, thread)?;
-    let settings = prefs.map(shared_sidebar).transpose()?.unwrap_or_default();
+    let mut settings = prefs.map(shared_sidebar).transpose()?.unwrap_or_default();
     let unassigned: HashSet<_> = strings(&settings["projectless-thread-ids"]).collect();
     let (mut index, native) = Projects::read(db, &settings)?;
-    // Resolve unmigrated local folders before checking explicit chat assignments.
-    let layout = prefs
-        .map(|prefs| index.read_layout(prefs, identity.as_ref(), &settings))
-        .transpose()?
-        .unwrap_or_default();
     let threads = match identity.as_ref() {
-        Some(ws) => threads(
+        Some(pair) => threads(
             db,
             &fields,
-            &ws.owner,
+            pair,
             &index.local_assignments(&settings, &unassigned),
         )?,
         None => Vec::new(),
     };
-    if !native && index.by_path.is_empty() {
+    let account = identity.as_ref().map(|pair| pair[0].as_str());
+    if !native && index.projects.is_empty() {
         for row in &threads {
             if !unassigned.contains(row.chat.id.as_str()) {
                 index.add(&row.cwd, "", &row.cwd);
@@ -1205,7 +1049,10 @@ fn load(db: &Connection, prefs: Option<&Connection>, thread: Option<&str>) -> Sq
             .unwrap_or_default();
         chats.push(chat);
     }
-    let mut projects = index.ordered(&settings, &layout);
+    if let Some(prefs) = prefs {
+        index.apply_layout(prefs, account, &mut settings)?;
+    }
+    let mut projects = index.ordered(&settings);
     if chats.iter().any(|chat| chat.project_id.is_empty()) {
         projects.push(Project {
             name: "无项目".into(),
@@ -1645,49 +1492,6 @@ mod tests {
     }
 
     #[test]
-    fn partially_migrated_sidebar_keeps_only_referenced_unmapped_folders() -> SqlResult<()> {
-        let (db, prefs) = fixture()?;
-        prefs.execute_batch(
-            r#"PRAGMA query_only=OFF;
-            UPDATE settings SET value='{
-              "study":{"name":"Study","rootPaths":["/study"]},
-              "ideas":{"name":"Ideas","rootPaths":["/ideas"]},
-              "stale":{"rootPaths":["/removed"]},"oldB":{"rootPaths":["/outdated"]},
-              "orphan":{"rootPaths":["/orphan"]},"alias":{"rootPaths":["/ideas/"]}}'
-              WHERE key='local-projects';
-            UPDATE settings SET value='{"local":{"oldB":"B","oldC":"C","stale":"deleted"}}'
-              WHERE key='app-server-project-id-by-legacy-project-id-by-host';
-            UPDATE settings SET value='{"primary":{"sections":[{"id":"x","itemKeys":[
-              "codex:project:ideas","codex:project:oldB","codex:project:stale"]}]}}'
-              WHERE key='sidebar-custom-sections-v3' AND scope='target';
-            UPDATE settings SET value='["codex:project:study","codex:project:alias"]'
-              WHERE key='unified-sidebar-project-order-v1' AND scope='target';"#,
-        )?;
-        db.execute_batch(
-            "PRAGMA query_only=OFF; UPDATE threads SET project_id='study' WHERE title='sample 1';",
-        )?;
-        let data = load(&db, Some(&prefs), Some(ANCHOR))?;
-        assert_eq!(
-            data.projects
-                .iter()
-                .map(|p| p.id.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "/pinned",
-                "/ideas",
-                "/example/a/b",
-                "/study",
-                "/example/a",
-                ""
-            ]
-        );
-        assert_eq!(data.projects[1].section_id, "custom:x");
-        assert_eq!(data.archive_member(ANCHOR).unwrap().project_id, "/study");
-        assert_eq!(load(&db, Some(&prefs), None)?.projects.len(), 3);
-        Ok(())
-    }
-
-    #[test]
     fn explicit_local_project_membership_is_scoped_and_read_only() -> SqlResult<()> {
         let (db, prefs) = fixture()?;
         let id = "00000000-0000-4000-8000-000000000016";
@@ -1741,86 +1545,6 @@ mod tests {
             [json!([id]).to_string()],
         )?;
         assert_eq!(read()?.chats.len(), 5);
-        Ok(())
-    }
-
-    #[test]
-    fn mixed_sidebar_preserves_sections_order_pins_and_local_chats() -> SqlResult<()> {
-        let (db, prefs) = fixture()?;
-        let local = load(&db, Some(&prefs), Some(ANCHOR))?;
-        prefs.execute_batch(r#"PRAGMA query_only=OFF;
-            INSERT INTO settings VALUES ('global','pinned-project-ids','[]');
-            INSERT INTO settings VALUES ('target','chatgpt-sidebar-state-v2',
-              '{"primary":{"pinnedProjects":[{"id":"g-p-pin","name":"Pin"}],"projects":[
-                {"id":"g-p-pin","name":"Duplicate"},{"id":"A","name":"Root"},
-                {"id":"g-p-1","name":"Ideas"},{"id":"g-p-2","name":"Learn"},
-                {"id":"g-p-3","name":"Research"},{"id":"g-p-4","name":"Design"},
-                null,{"id":"missing-name"},{"id":"","name":"Invalid"}]},
-                "secondary":{"projects":[{"id":"other","name":"Foreign"}]}}');
-            UPDATE settings SET value='{"primary":{"sections":[
-                {"id":"x","name":"Studio","itemKeys":["codex:project:oldB","chatgpt:project:g-p-1"]},
-                {"id":"y","name":"Study","itemKeys":["chatgpt:project:g-p-2"]}]}}'
-              WHERE scope='target' AND key='sidebar-custom-sections-v3';
-            UPDATE settings SET value='["chatgpt:project:g-p-pin","codex:project:oldC"]'
-              WHERE scope='target' AND key='unified-sidebar-pinned-order-v1';
-            UPDATE settings SET value='["chatgpt:project:g-p-4","codex:project:A",
-              "chatgpt:project:g-p-3","chatgpt:project:A","chatgpt:project:missing"]'
-              WHERE scope='target' AND key='unified-sidebar-project-order-v1';"#)?;
-        let data = load(&db, Some(&prefs), Some(ANCHOR))?;
-        assert_eq!(local.chats, data.chats);
-        assert_eq!(
-            data.projects
-                .iter()
-                .map(|p| (p.id.as_str(), p.section_id.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("chatgpt:project:g-p-pin", "pinned"),
-                ("/example/a/b", "custom:x"),
-                ("chatgpt:project:g-p-1", "custom:x"),
-                ("chatgpt:project:g-p-2", "custom:y"),
-                ("chatgpt:project:g-p-4", "projects"),
-                ("/example/a", "projects"),
-                ("chatgpt:project:g-p-3", "projects"),
-                ("chatgpt:project:A", "projects"),
-                ("/pinned", "projects"),
-                ("", "")
-            ]
-        );
-        assert_eq!(data.projects[0].name, "Pin");
-        assert_eq!(data.projects[3].name, "Learn");
-        assert_eq!(data.projects[3].section_name, "Study");
-        for thread in [None, Some("00000000-0000-4000-8000-000000000006")] {
-            assert!(!load(&db, Some(&prefs), thread)?
-                .projects
-                .iter()
-                .any(Project::is_chatgpt));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn active_cloud_cache_without_sections_never_uses_stale_or_foreign_data() -> SqlResult<()> {
-        let (db, prefs) = fixture()?;
-        prefs.execute_batch(r#"PRAGMA query_only=OFF;
-            INSERT INTO settings VALUES ('global','electron-renderer-content-owner','"active"');
-            INSERT INTO settings VALUES ('electron-owner-atoms:active','client-thread-bindings-v1',
-                '{"client":"00000000-0000-4000-8000-000000000001"}');
-            INSERT INTO settings VALUES ('target','chatgpt-sidebar-state-v2',
-                '{"primary":{"projects":[{"id":"g-p-1","name":"Wrong scope"}]}}');
-            UPDATE settings SET value='{"primary":{"sections":[{"id":"x","itemKeys":[
-                "codex:project:A","chatgpt:project:g-p-1"]},null]}}' WHERE scope='target' AND key='sidebar-custom-sections-v3';
-            INSERT INTO settings VALUES ('electron-owner-atoms:active','chatgpt-sidebar-state-v1',
-                '{"primary":{"projects":[{"id":"g-p-1","name":"Active"}]}}');"#)?;
-        let data = load(&db, Some(&prefs), None)?;
-        let cloud = data.projects.iter().find(|p| p.is_chatgpt()).unwrap();
-        assert_eq!(cloud.name, "Active");
-        assert_eq!(cloud.section_id, "projects");
-        prefs.execute_batch(r#"INSERT INTO settings VALUES ('electron-owner-atoms:active','chatgpt-sidebar-state-v2',
-                '{"primary":{"projects":[],"pinnedProjects":[]}}');"#)?;
-        assert!(!load(&db, Some(&prefs), None)?
-            .projects
-            .iter()
-            .any(Project::is_chatgpt));
         Ok(())
     }
 

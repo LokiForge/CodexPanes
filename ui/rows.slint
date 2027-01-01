@@ -70,14 +70,10 @@ export component ProjectRow inherits Rectangle {
             y:1px; height:parent.height - 2px; border-radius:8px;
             background:hot?root.p.hover:transparent;
             property <bool> hot: click-area.has-hover || edit-area.has-hover;
-            property <bool> show-edit:hot && !root.item.cloud;
+            property <bool> show-edit:hot;
             property <bool> compact-badge:self.width < title.x + natural.preferred-width + root.waiting-width + 13px;
             property <length> badge-width:compact-badge ? 20px : root.waiting-width;
-            property <length> title-inset:root.item.waiting ? badge-width + 9px : show-edit || root.item.cloud ? 27px : 6px;
-            if root.item.cloud: Icon {
-                x:parent.width - 22px; y:(parent.height - self.height)/2;
-                width:16px; height:16px; kind:"cloud"; ink:root.p.muted;
-            }
+            property <length> title-inset:root.item.waiting ? badge-width + 9px : show-edit ? 27px : 6px;
             if !root.item.grouped:Icon {x:6px; y:(parent.height - self.height)/2; width:16px; height:16px; kind:"bubble";ink:root.p.muted;}
             natural := Text { visible:false; text:root.item.label; font-size:title.font-size; }
             if root.item.waiting && !body.show-edit: WaitingBadge {
@@ -86,7 +82,7 @@ export component ProjectRow inherits Rectangle {
             }
             // The hover button may shorten the label, but never move the rows below it.
             measure := Text {
-                visible:false; width:max(0px,parent.width - title.x - (root.item.cloud ? 27px : 6px));
+                visible:false; width:max(0px,parent.width - title.x - 6px);
                 text:root.item.label; wrap:word-wrap; font-size:title.font-size;
             }
             title := Text {
@@ -97,11 +93,10 @@ export component ProjectRow inherits Rectangle {
             }
             click-area := TouchArea {
                 mouse-cursor:pointer; accessible-role:button; accessible-label:root.item.label;
-                accessible-description:root.item.cloud?"ChatGPT 云端项目":root.item.waiting?"有会话等待输入":"";
+                accessible-description:root.item.waiting?"有会话等待输入":"";
                 clicked=>{root.act("project",root.item.key);}
             }
             edit-area := TouchArea {
-                visible:!root.item.cloud;
                 x:parent.width - self.width; width:26px; mouse-cursor:pointer;
                 accessible-role:button; accessible-label:root.item.key==""?"新建独立会话":"在"+root.item.label+"中新建会话";
                 if body.show-edit:Icon {
