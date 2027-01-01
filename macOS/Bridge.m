@@ -784,6 +784,58 @@ uint8_t cp_macos_open_update(const char *url) {
     }
 }
 
+// Read the new bundle from disk, not from the running process's NSBundle
+// cache. The release digest authenticates the download against GitHub.
+// An ad-hoc signature only checks the internal consistency of the bundle.
+uint8_t cp_macos_check_update(const char *path, const char *expectedVersion) {
+    @autoreleasepool {
+        if (!path || !expectedVersion) return 0;
+        NSString *name = [NSString stringWithUTF8String:path];
+        NSString *version = [NSString stringWithUTF8String:expectedVersion];
+        if (!name.isAbsolutePath || ![name.pathExtension isEqual:@"app"] || !version.length) return 0;
+        NSURL *app = [NSURL fileURLWithPath:name isDirectory:YES];
+        NSURL *plist = [app URLByAppendingPathComponent:@"Contents/Info.plist"];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:plist error:NULL];
+        if (![info[@"CFBundleIdentifier"] isEqual:@"io.github.lokiforge.codexpanes"] ||
+            ![info[@"CFBundlePackageType"] isEqual:@"APPL"] ||
+            ![info[@"CFBundleExecutable"] isEqual:@"CodexPanes"] ||
+            ![info[@"CFBundleShortVersionString"] isEqual:version]) return 0;
+        SecStaticCodeRef code = NULL;
+        if (SecStaticCodeCreateWithPath((__bridge CFURLRef)app, kSecCSDefaultFlags, &code)
+                != errSecSuccess) return 0;
+        OSStatus result = SecStaticCodeCheckValidity(code,
+            kSecCSStrictValidate | kSecCSCheckAllArchitectures, NULL);
+        CFRelease(code);
+        return result == errSecSuccess;
+    }
+}
+
+// LaunchServices must open a fresh process, not reactivate the old menu
+// bar application. Never block the AppKit thread waiting for its callback.
+typedef void (*CPUpdateCompletion)(void *, uint8_t);
+void cp_macos_launch_update(const char *path, void *context, CPUpdateCompletion finish) {
+    @autoreleasepool {
+        NSString *name = path ? [NSString stringWithUTF8String:path] : nil;
+        if (!NSThread.isMainThread || !name.isAbsolutePath || ![name.pathExtension isEqual:@"app"]) {
+            finish(context, 0);
+            return;
+        }
+        NSURL *target = [NSURL fileURLWithPath:name isDirectory:YES];
+        NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
+        options.createsNewApplicationInstance = YES;
+        options.activates = NO;
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:target configuration:options
+            completionHandler:^(NSRunningApplication *app, NSError *error) {
+                BOOL launched = !error && app && !app.terminated && app.processIdentifier > 0 &&
+                    app.processIdentifier != getpid() &&
+                    [app.bundleIdentifier isEqual:@"io.github.lokiforge.codexpanes"] &&
+                    [app.bundleURL.URLByResolvingSymlinksInPath.path
+                        isEqual:target.URLByResolvingSymlinksInPath.path];
+                finish(context, launched ? 1 : 0);
+            }];
+    }
+}
+
 uint8_t cp_macos_archive_cli(void *context, char *buffer, size_t capacity) {
     @autoreleasepool {
         if (!context || !buffer || !capacity || !NSThread.isMainThread) return 0;

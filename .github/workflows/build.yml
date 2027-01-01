@@ -4,6 +4,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -11,8 +13,13 @@ permissions:
 jobs:
   mac:
     name: macOS · Apple Silicon
+    if: >-
+      github.event_name != 'release' ||
+      (github.repository == 'LokiForge/CodexPanes' && !github.event.release.draft && !github.event.release.prerelease)
     runs-on: macos-latest
     timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,14 +31,82 @@ jobs:
           echo 'RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Package Apple Silicon app
         run: bash macOS/build.sh
+      - name: Verify the release ZIP without launching the app
+        if: github.event_name == 'release'
+        id: verify
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "codex-panes") | .version')
+          test "$TAG" = "v$version"
+          zip=dist/CodexPanes-macOS-arm64.zip
+          unpack=$(mktemp -d)
+          ditto -x -k "$zip" "$unpack"
+          app="$unpack/CodexPanes/CodexPanes.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = io.github.lokiforge.codexpanes
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
+          test "$(lipo -archs "$app/Contents/MacOS/CodexPanes")" = arm64
+          codesign --verify --strict --verbose=2 "$app"
+          PANES_TEST_MAC_PACKAGE="$PWD/$zip" MACOSX_DEPLOYMENT_TARGET=13.0 \
+            cargo test --release --locked --target aarch64-apple-darwin \
+              updates::installer::macos::tests::verify_apple_update_transaction -- --ignored --exact
+          echo "sha256=$(shasum -a 256 "$zip" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macOS-arm64
           path: dist/CodexPanes-macOS-arm64.zip
           if-no-files-found: error
           compression-level: 0
+  publish-mac:
+    name: Attach Apple Silicon ZIP to the published release
+    needs: mac
+    if: >-
+      github.event_name == 'release' && github.repository == 'LokiForge/CodexPanes' &&
+      !github.event.release.draft && !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      # No checkout or execution of repository code in the write-enabled job.
+      - name: Verify the tag and upload the exact package from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          SHA256: ${{ needs.mac.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          file=CodexPanes-macOS-arm64.zip
+          gh run download "$GITHUB_RUN_ID" --name macOS-arm64
+          test -f "$file"
+          test ! -L "$file"
+          echo "$SHA256  $file" | sha256sum --check -
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object')
+          if [[ "$(jq -r .type <<< "$ref")" == tag ]]; then
+            ref=$(gh api "repos/$GH_REPO/git/tags/$(jq -r .sha <<< "$ref")" --jq '.object')
+          fi
+          jq -e --arg sha "$GITHUB_SHA" '.type == "commit" and .sha == $sha' <<< "$ref"
+          release="repos/$GH_REPO/releases/$RELEASE_ID"
+          metadata=$(gh api "$release")
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == false' <<< "$metadata"
+          if jq -e --arg file "$file" 'any(.assets[]; .name == $file)' <<< "$metadata"; then
+            echo "Release already has $file. Keeping the existing asset."
+            exit 0
+          fi
+          gh release upload "$TAG" "$file"
+          gh api "$release" | jq -e --arg file "$file" --arg digest "sha256:$SHA256" \
+            'any(.assets[]; .name == $file and .state == "uploaded" and .digest == $digest)'
   windows:
     name: Windows · Rust and Slint x64
+    if: github.event_name != 'release'
     runs-on: windows-2025
     timeout-minutes: 60
     env:

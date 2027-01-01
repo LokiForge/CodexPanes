@@ -808,9 +808,7 @@ fn exercise(output: &Path) -> Check {
     events.send(crate::Update::ReleaseChecked(Ok(Some(newest.clone()))))?;
     app.borrow_mut().poll(&ui);
     require(
-        ui.get_update_available()
-            && !ui.get_update_busy()
-            && ui.get_update_label() == newest.label(),
+        ui.get_update_available() && !ui.get_update_busy() && ui.get_update_label() == "更新并重启",
         "new release indicator or action missing",
     )?;
     preview(&window, output, "update-badge.png")?;
@@ -821,6 +819,19 @@ fn exercise(output: &Path) -> Check {
     resize(480, 716);
     action("install-update", "");
     require(!ui.get_update_busy(), "demo must not install anything")?;
+    // Simulate a failed launch without swapping files or opening a new app.
+    app.borrow_mut().restarting = true;
+    ui.set_update_busy(true);
+    events.send(crate::Update::Restarted(Err("模拟启动失败")))?;
+    app.borrow_mut().poll(&ui);
+    require(
+        !app.borrow().restarting
+            && !ui.get_update_busy()
+            && ui.get_update_label() == "查看发布页"
+            && ui.get_notice() == "模拟启动失败",
+        "failed relaunch must return to the working pane with a manual update option",
+    )?;
+    action("dismiss", "");
     events.send(crate::Update::ReleaseChecked(Ok(Some(
         crate::updates::Release {
             digest: None,

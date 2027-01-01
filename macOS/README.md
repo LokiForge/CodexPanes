@@ -6,8 +6,8 @@
 
 已解压到 `CodexPanes.app` 和这份说明时，直接从第 3 步开始。
 
-1. 登录 GitHub，打开 [主分支构建记录](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml?query=branch%3Amain)，选择一次成功的构建，在页面底部的 **Artifacts** 中下载 **macOS-arm64**。
-2. 解压下载的 ZIP，再解压里面的 `CodexPanes-macOS-arm64.zip`。打开 `CodexPanes` 目录。
+1. 在[最新发布页](https://github.com/LokiForge/CodexPanes/releases/latest)下载 `CodexPanes-macOS-arm64.zip`。若附件尚未就绪，可稍后再试，或登录 GitHub，在[主分支构建记录](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml?query=branch%3Amain)中选择成功的版本，从 **Artifacts** 下载 **macOS-arm64**。
+2. 解压 `CodexPanes-macOS-arm64.zip`，打开 `CodexPanes` 目录。从 Artifacts 下载的文件还需先解压一层。
 3. 把 `CodexPanes.app` 拖入「应用程序」，从该位置启动。分栏图标会出现在屏幕顶部菜单栏。
 4. 打开 ChatGPT 或 Codex 的项目页面。主窗口位于前台时，分栏会贴靠左侧。切到其他应用或最小化主窗口时自动隐藏。
 
@@ -32,7 +32,9 @@ Mac 包使用本机临时签名，未经 Apple 公证。如果系统阻止打开
 ## 更新与移除
 
 - **检查更新**　首次显示分栏后会后台检查 GitHub 正式版，之后约每 24 小时检查一次。发现新版时齿轮旁会有小圆点。也可以在分栏设置中点「检查更新」。检查不发送项目或会话信息。
-- **更新**　点「下载新版」用浏览器获取 Apple 芯片安装包。如果只有「查看发布页」，请查看该版的构建链接或自行编译。从菜单栏选择「退出 Codex Panes」，用新版本替换「应用程序」中的同名应用，再重新打开。无需重启 ChatGPT。
+- **更新并重启**　从 2.4.1 开始，点此按钮才会下载 Apple 芯片版。分栏校验 SHA-256、包内容、架构、应用标识、版本和临时签名。它会等当前归档结束，保存设置，在原位置替换应用，再启动新版。若重启会结束归档路径校正，分栏会再提醒一次。无需重启 ChatGPT。
+- **首次升级或手动更新**　从 2.4.0 及更早版本升级时，需手动替换一次应用。若只显示「查看发布页」，请确认该版已有 Mac 附件。程序目录不可写或系统拒绝更新时，从菜单栏选择「退出 Codex Panes」，按照上面的安装步骤替换并重新打开，也可以自行编译。
+- **备份与恢复**　更新成功后，原应用保存在同目录的 `CodexPanes-backup-*` 文件夹内。若系统报告启动失败，分栏会尝试恢复原应用。需要手动回退时，先退出分栏，将备份中的 `CodexPanes.app.bak` 复制出来并改名为 `CodexPanes.app`，再替换安装目录中的版本。
 - **移除**　先关闭「跟随 ChatGPT 启动」，退出分栏，再将应用移到废纸篓。若已经移除应用，可在系统设置中检查登录项。
 - **保留偏好**　分栏比例、排序、折叠状态和配色保存在 `~/Library/Application Support/CodexPanes/layout.json`。首次使用且该文件不存在时，应用会尝试从旧版 UserDefaults 导入偏好。登录项由系统单独管理。
 

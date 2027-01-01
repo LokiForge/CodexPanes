@@ -62,7 +62,7 @@ cat target/panes-check/check.txt
 | 分栏、行、图标与交互 | [ui/](../ui/) · [视图模型](../src/model.rs) |
 | 工作区、项目、筛选和会话状态 | [会话目录](../src/catalog.rs) · [任务状态](../src/catalog/activity.rs) |
 | 归档与恢复保护 | [归档调用](../src/archive.rs) · [写锁备份](../src/archive/locks.rs) · [路径校正](../src/catalog/archive_paths.rs) |
-| 更新检测与 Windows 原地升级 | [正式版与平台附件](../src/updates.rs) · [校验、替换与重启](../src/updates/installer.rs) |
+| 更新检测与原地升级 | [版本检测](../src/updates.rs) · [下载校验](../src/updates/installer.rs) · [Windows](../src/updates/installer/windows.rs) · [Mac](../src/updates/installer/macos.rs) · [Mac 解包](../src/updates/installer/package.rs) |
 | 主题、布局与偏好 | [外观](../src/appearance.rs) · [偏好](../src/preferences.rs) · [布局用例](../shared/layout-cases.json) |
 | 系统集成 | [平台适配](../src/platform/) · [Mac 桥接](../macOS/Bridge.m) · [构建配置](../build.rs) |
 | 首页示意图和界面预览 | [功能总览 SVG](images/overview.svg) · [模拟界面与检查](../src/check.rs) |
@@ -75,8 +75,8 @@ cat target/panes-check/check.txt
 
 发布新版本时，核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [macOS/Info.plist](../macOS/Info.plist) 的版本信息。Windows 下载链接依赖 Release 附件名 `CodexPanes.exe`。不要把构建产物提交到源码分支。
 
-更新检测识别 `v主版本.次版本.修订号` 格式的正式发布。若要在 Mac 分栏中提供直接下载，请把构建产物内的 `CodexPanes-macOS-arm64.zip` 作为同名 Release 附件上传。只有 Actions 产物时，请在发布说明中给出该次构建的链接。
+更新检测识别 `v主版本.次版本.修订号` 格式的正式发布。在本仓库发布正式 Release 后，工作流会按对应标签构建 Apple 芯片版，核对版本、架构和签名，再将 `CodexPanes-macOS-arm64.zip` 附到同一 Release。已有同名文件会保留。发布步骤只处理本次工作流的产物，不启动 Mac 应用。若打包结构变化，需同步核对[更新解包器](../src/updates/installer/package.rs)的文件清单。
 
-日常测试与 `--check` 使用模拟数据。需要核对 GitHub 实际响应时，可单独运行 `cargo test --release --locked updates:: -- --ignored --nocapture`。该检查会联网，Windows 上还会下载最新正式版以核对摘要，不安装或执行下载的程序。
+日常测试与 `--check` 使用模拟数据。可将环境变量 `PANES_TEST_MAC_PACKAGE` 设为本地 Mac 发行 ZIP 的路径，再运行 `cargo test --release --locked check_mac_package -- --ignored` 验证解包。需要核对 GitHub 实际响应时，可单独运行 `cargo test --release --locked public_release_check -- --ignored --nocapture` 和 `cargo test --release --locked published_binary_matches_release_checksum -- --ignored`。后者下载当前平台的正式版并核对摘要，不安装或运行下载的程序。
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

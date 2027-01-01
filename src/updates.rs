@@ -5,7 +5,6 @@ use semver::Version;
 use serde::Deserialize;
 use std::{io::Read, time::Duration};
 
-#[cfg(windows)]
 pub mod installer;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -29,24 +28,11 @@ impl Release {
         if self.digest.is_none() {
             return "查看发布页";
         }
-        if cfg!(windows) {
-            "更新并重启"
-        } else {
-            "下载新版"
-        }
+        "更新并重启"
     }
 
     pub fn page(&self) -> String {
         format!("{RELEASES}/tag/v{}", self.version)
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn mac_url(&self) -> String {
-        if self.digest.is_some() {
-            asset_url(&self.version)
-        } else {
-            self.page()
-        }
     }
 }
 
@@ -77,17 +63,7 @@ fn asset_url(v: &Version) -> String {
 }
 
 pub(crate) fn allowed_link(url: &str) -> bool {
-    if url == LATEST || from_redirect(url).is_some() {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    if let Some((tag, _)) = url
-        .strip_prefix(&format!("{RELEASES}/download/"))
-        .and_then(|s| s.split_once('/'))
-    {
-        return stable(tag).is_some_and(|v| asset_url(&v) == url);
-    }
-    false
+    url == LATEST || from_redirect(url).is_some()
 }
 
 fn sha256(value: &str) -> Option<String> {
