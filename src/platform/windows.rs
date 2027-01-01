@@ -413,6 +413,17 @@ impl Native {
         }
     }
 
+    // Chat clicks normally use MA_NOACTIVATE. The rename field needs the keyboard.
+    pub fn focus_editor(&self) {
+        if let Some(client) = &self.client {
+            unsafe {
+                if GetForegroundWindow() == client.hwnd {
+                    SetForegroundWindow(self.panel);
+                }
+            }
+        }
+    }
+
     fn select_client(&mut self, front: HWND) -> Option<()> {
         if self.client.as_ref().is_some_and(|c| c.bounds().is_none()) {
             self.client = None;

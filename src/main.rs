@@ -28,6 +28,7 @@ enum Update {
     Activity(u64, Option<catalog::activity::Activity>),
     Catalog(Result<catalog::Catalog, String>),
     Archived(String, Result<(), String>),
+    Renamed(String, Result<(), String>),
     ArchivePathChanged,
     ReleaseChecked(Result<updates::Check, ()>),
     ReleaseDownloaded(Result<updates::installer::Staged, &'static str>),
@@ -53,7 +54,8 @@ struct Controller {
     pending_catalog: bool,
     discard_catalog: bool,
     archive_click: Option<Instant>,
-    archive_worker: Option<std::thread::JoinHandle<()>>,
+    rename_target: Option<catalog::Chat>,
+    chat_worker: Option<std::thread::JoinHandle<()>>,
     archive_checks: archive::ArchiveChecks,
     next_archive_check: Instant,
     next_host: Instant,
@@ -87,7 +89,8 @@ impl Controller {
             pending_catalog: false,
             discard_catalog: false,
             archive_click: None,
-            archive_worker: None,
+            rename_target: None,
+            chat_worker: None,
             archive_checks: archive::ArchiveChecks::default(),
             next_archive_check: Instant::now(),
             next_host: Instant::now(),
@@ -204,11 +207,11 @@ impl Controller {
         if self.ready_update.is_none() || !ui.get_update_busy() {
             return;
         }
+        if ui.get_renaming() {
+            return;
+        }
         if !ui.get_archiving_id().is_empty()
-            || self
-                .archive_worker
-                .as_ref()
-                .is_some_and(|w| !w.is_finished())
+            || self.chat_worker.as_ref().is_some_and(|w| !w.is_finished())
         {
             ui.set_update_status("下载完成，归档结束后重启分栏。".into());
             return;
@@ -267,6 +270,28 @@ impl Controller {
                 },
                 Update::ArchivePathChanged => {
                     ui.set_notice("会话已归档，但原窗口又写入了旧路径，可能无法取消归档。".into());
+                }
+                Update::Renamed(name, result) => {
+                    ui.set_rename_saving(false);
+                    let Some(target) = &self.rename_target else {
+                        continue;
+                    };
+                    match result {
+                        Ok(()) => {
+                            if let Some(chat) = self.state.catalog.chats.iter_mut().find(|chat| {
+                                chat.id == target.id
+                                    && !chat.project_only
+                                    && chat.title == target.title
+                            }) {
+                                chat.title = name;
+                                self.state.conversations(ui);
+                            }
+                            self.close_rename(ui);
+                            self.discard_catalog = self.pending_catalog;
+                        }
+                        Err(message) => ui.set_rename_error(message.into()),
+                    }
+                    self.refresh();
                 }
                 Update::Archived(id, result) => {
                     if ui.get_archiving_id() != id.as_str() {
@@ -345,6 +370,11 @@ impl Controller {
                                 self.state.today = today;
                                 let old_auto = self.state.prefs.auto_colors.clone();
                                 self.state.apply_catalog(data);
+                                if self.rename_target.as_ref().is_some_and(|target| {
+                                    self.state.catalog.owned_chat(&target.id).is_none()
+                                }) {
+                                    self.close_rename(ui);
+                                }
                                 self.catalog_revision = self.catalog_revision.wrapping_add(1);
                                 self.next_settings = Instant::now();
                                 if old_auto != self.state.prefs.auto_colors {
@@ -504,6 +534,9 @@ impl Controller {
         }
         self.visible = true;
         if compact {
+            if ui.get_renaming() {
+                self.close_rename(ui);
+            }
             return;
         }
         self.size(ui, target.width as f64 / host.dpi);
@@ -542,16 +575,72 @@ impl Controller {
         }
     }
 
+    fn begin_rename(&mut self, ui: &Panel, id: &str) {
+        if !ui.get_archiving_id().is_empty() || self.rename_target.is_some() {
+            return;
+        }
+        let Some(chat) = self.state.catalog.owned_chat(id) else {
+            return;
+        };
+        self.rename_target = Some(chat.clone());
+        #[cfg(windows)]
+        if let Some(native) = &self.native {
+            native.focus_editor();
+        }
+        ui.invoke_begin_rename(chat.title.replace(['\r', '\n'], " ").into());
+    }
+
+    fn close_rename(&mut self, ui: &Panel) {
+        if !ui.get_rename_saving() {
+            self.rename_target = None;
+            ui.set_rename_error("".into());
+            ui.invoke_close_rename();
+        }
+    }
+
+    fn save_rename(&mut self, ui: &Panel, input: &str) {
+        let Some(target) = self.rename_target.as_ref() else {
+            return;
+        };
+        if ui.get_rename_saving() {
+            return;
+        }
+        let name = input.trim();
+        if name.is_empty() || name.contains(char::is_control) {
+            ui.set_rename_error("请输入有效的单行名称。".into());
+            return;
+        }
+        if name == target.title.replace(['\r', '\n'], " ") {
+            self.close_rename(ui);
+            return;
+        }
+        ui.set_rename_error("".into());
+        ui.set_rename_saving(true);
+        if self.native.is_none() {
+            // Offscreen checks only rename their in-memory fixture.
+            let _ = self.events.send(Update::Renamed(name.to_owned(), Ok(())));
+            return;
+        }
+        let target = target.clone();
+        let name = name.to_owned();
+        let events = self.events.clone();
+        self.chat_worker = Some(std::thread::spawn(move || {
+            let result = catalog::rename(&target, &name);
+            let _ = events.send(Update::Renamed(name, result));
+        }));
+    }
+
     fn archive(&mut self, ui: &Panel, id: &str) {
         // On fast completion the next row can slide under a double-click.
-        if !ui.get_archiving_id().is_empty()
+        if ui.get_renaming()
+            || !ui.get_archiving_id().is_empty()
             || self
                 .archive_click
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
         {
             return;
         }
-        let Some(target) = self.state.archive_target(id).cloned() else {
+        let Some(target) = self.state.catalog.owned_chat(id).cloned() else {
             return;
         };
         ui.set_notice("".into());
@@ -569,7 +658,7 @@ impl Controller {
         let id = target.id.clone();
         let events = self.events.clone();
         let checks = self.archive_checks.clone();
-        self.archive_worker = Some(std::thread::spawn(move || {
+        self.chat_worker = Some(std::thread::spawn(move || {
             let result = archive::run(&cli, target, &checks);
             let _ = events.send(Update::Archived(id, result));
         }));
@@ -583,6 +672,9 @@ impl Controller {
             "check-update" => self.check_release(ui),
             "install-update" => self.install_release(ui),
             "archive" => self.archive(ui, id),
+            "rename" => self.begin_rename(ui, id),
+            "save-rename" => self.save_rename(ui, id),
+            "cancel-rename" => self.close_rename(ui),
             "palette" => {
                 self.state.picker = id.into();
                 self.state.show_picker(ui);
@@ -794,8 +886,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let loop_result = slint::run_event_loop();
-    // A normal exit must not abandon a pending archive's rollback.
-    if let Some(worker) = app.borrow_mut().archive_worker.take() {
+    // Finish pending saves and archive rollbacks before exiting.
+    if let Some(worker) = app.borrow_mut().chat_worker.take() {
         let _ = worker.join();
     }
     app.borrow().archive_checks.changed_path();

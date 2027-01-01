@@ -21,6 +21,9 @@ export component Panel inherits Window {
     in property <[Swatch]> swatches;
     in property <string> active-id;
     in property <string> archiving-id;
+    in property <bool> rename-saving;
+    in property <string> rename-error;
+    out property <bool> renaming;
     in property <string> picker-name;
     in property <string> notice;
     in property <bool> waiting-for-workspace;
@@ -47,7 +50,7 @@ export component Panel inherits Window {
     private property <bool> project-mode: root.narrow && root.showing-projects;
     // Only a click in the conversation list may be delivered without
     // activating the Windows tool window. Keep the header and menus focusable.
-    out property <float> chat-left: root.compact || root.waiting-for-workspace || root.settings || root.project-mode
+    out property <float> chat-left: root.compact || root.waiting-for-workspace || root.settings || root.project-mode || root.renaming
         || root.picker-name != "" || root.notice != "" || root.sessions.length == 0
         ? -1 : right.x / 1px;
     out property <float> chat-top: root.head / 1px;
@@ -55,6 +58,17 @@ export component Panel inherits Window {
     private property <length> tool-space: root.tight ? 112px : 148px;
     callback action(string,string);
     callback resize-pane(float);
+    public function begin-rename(title:string) {
+        root.renaming=true;
+        name-input.text=title;
+        name-input.focus();
+        name-input.select-all();
+    }
+    public function close-rename() {
+        root.renaming=false;
+        name-input.text="";
+        if root.searching { edit.focus(); } else { panel-focus.focus(); }
+    }
     public function close-search() {
         root.searching=false; root.query=""; panel-focus.focus();
     }
@@ -71,7 +85,8 @@ export component Panel inherits Window {
     }
     public function reset-scroll() { chats.content-y=0px; }
     public function back() {
-        if root.picker-name!="" {root.action("cancel","");}
+        if root.renaming {root.action("cancel-rename","");}
+        else if root.picker-name!="" {root.action("cancel","");}
         else if root.settings { root.settings=false; }
         else if root.searching { root.close-search(); root.action("search",""); }
         else if root.showing-projects { root.showing-projects=false; }
@@ -79,6 +94,13 @@ export component Panel inherits Window {
     // Give focus back to the panel after leaving the search field.
     forward-focus:panel-focus;
     panel-focus := FocusScope {
+        key-pressed(event)=>{
+            if root.renaming && event.text==Key.Escape {
+                root.back();
+                return accept;
+            }
+            return reject;
+        }
         Rectangle {
             visible:!root.compact && !root.settings;
             clip:true;
@@ -157,6 +179,7 @@ export component Panel inherits Window {
                         item:chat; p:root.p; selected:root.active-id==chat.key;
                         archiving:root.archiving-id==chat.key;
                         archive-pending:root.archiving-id!="";
+                        rename=>{root.action("rename",chat.key);}
                         archive=>{panel-focus.focus();root.action("archive",chat.key);}
                         animate-running:!root.pause-indicators && !root.settings && !root.waiting-for-workspace && !root.project-mode;
                         open=>{panel-focus.focus();root.action("chat",chat.key);}
@@ -262,6 +285,54 @@ export component Panel inherits Window {
                 }
                 Rectangle {x:10px;width:parent.width - 20px;y:79px;height:1px;background:root.p.line;}
                 Action {x:7px;y:85px;width:78px;height:30px;p:root.p;caption:"自动配色";label:self.caption;triggered=>{root.action("color","");}}
+            }
+        }
+        Rectangle {
+            visible:root.renaming && !root.compact;
+            background:#00000045;
+            TouchArea { clicked=>{root.back();} }
+            Rectangle {
+                width:min(360px,parent.width - 16px);
+                height:130px + error.height;
+                background:root.p.bg; border-radius:12px;
+                border-width:1px; border-color:root.p.soft;
+                TouchArea {}
+                Text {
+                    x:14px; y:12px; height:22px; width:parent.width - 28px;
+                    text:"重命名会话"; color:root.p.ink; font-size:14px; font-weight:600;
+                    vertical-alignment:center;
+                }
+                Rectangle {
+                    x:12px; y:43px; width:parent.width - 24px; height:34px;
+                    background:root.p.field; border-radius:7px; border-width:1px;
+                    border-color:name-input.has-focus?root.p.accent:root.p.line;
+                    name-input := TextInput {
+                        x:9px; width:parent.width - 18px; height:parent.height;
+                        single-line:true; vertical-alignment:center; font-size:14px;
+                        color:root.p.ink; read-only:root.rename-saving;
+                        accessible-label:"会话名称";
+                        selection-background-color:root.p.accent; selection-foreground-color:root.p.on-accent;
+                        accepted=>{root.action("save-rename",self.text);}
+                    }
+                }
+                error := Text {
+                    x:14px; y:80px; width:parent.width - 28px;
+                    height:root.rename-error==""?0px:self.preferred-height + 6px;
+                    text:root.rename-error; color:root.p.sub; wrap:word-wrap; font-size:12px;
+                    vertical-alignment:center;
+                }
+                Action {
+                    x:parent.width - 136px; y:parent.height - 42px; width:56px; height:30px;
+                    p:root.p; caption:"取消"; label:self.caption;
+                    opacity:root.rename-saving?0.4:1;
+                    triggered=>{root.back();}
+                }
+                Action {
+                    x:parent.width - 76px; y:parent.height - 42px; width:64px; height:30px;
+                    p:root.p; caption:root.rename-saving?"保存中":"保存"; label:self.caption;
+                    background:root.p.accent.with-alpha(0.18);
+                    triggered=>{root.action("save-rename",name-input.text);}
+                }
             }
         }
         if root.compact: Rectangle {

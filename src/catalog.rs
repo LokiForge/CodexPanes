@@ -1,5 +1,5 @@
-//! Local desktop metadata only. No credentials or message bodies. The sole
-//! index mutation is a verified stale path repair after a user archive.
+//! Local desktop metadata only. Writes are limited to explicit renames
+//! and verified stale path repairs after a user archive.
 use rusqlite::{params_from_iter, Connection, OpenFlags, Result as SqlResult};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -31,7 +31,7 @@ pub struct Project {
 pub struct Chat {
     pub id: String,
     // A local project can retain chats created under a previous user ID.
-    // Project membership alone never grants history or archive access.
+    // Project membership alone never grants history or editing access.
     pub project_only: bool,
     pub history_id: Option<String>,
     pub title: String,
@@ -68,13 +68,13 @@ pub(crate) fn archive_targets(target: &Chat) -> Result<Vec<Uuid>, &'static str> 
     let visible = read().map_err(|_| CHANGED)?;
     // A rename, updated_at change or project move need not invalidate a click.
     // Resolve the current rollout in the freshly scoped catalog by stable ID.
-    let target = visible.archive_member(&target.id).ok_or(CHANGED)?;
+    let target = visible.owned_chat(&target.id).ok_or(CHANGED)?;
     let db = open(&state_file(&home().ok_or(CHANGED)?), 250).map_err(|_| UNKNOWN)?;
     archive_tree(&db, &target.id).map_err(|_| UNKNOWN)
 }
 
 impl Catalog {
-    fn archive_member(&self, id: &str) -> Option<&Chat> {
+    pub(crate) fn owned_chat(&self, id: &str) -> Option<&Chat> {
         if self.waiting_for_workspace {
             return None;
         }
@@ -197,6 +197,10 @@ fn launch_thread() -> Option<String> {
 pub fn read() -> Result<Catalog, String> {
     let home = home().ok_or("找不到 Codex 用户目录。")?;
     let db = open(&state_file(&home), 1000).map_err(|_| "无法打开本机索引，请先启动 Codex。")?;
+    read_snapshot(&db, &home)
+}
+
+fn read_snapshot(db: &Connection, home: &Path) -> Result<Catalog, String> {
     let prefs_path = home.join(".codex-global-state.sqlite");
     let prefs = match open(&prefs_path, 500) {
         Ok(conn) => Some(conn),
@@ -209,8 +213,51 @@ pub fn read() -> Result<Catalog, String> {
         .map(Connection::unchecked_transaction)
         .transpose()
         .map_err(|_| "暂时无法读取项目分区，稍后自动重试。")?;
-    load(&db, snapshot.as_deref(), launch_thread().as_deref())
+    load(db, snapshot.as_deref(), launch_thread().as_deref())
         .map_err(|_| "无法读取 Codex 本机索引，请检查版本或稍后重试。".to_owned())
+}
+
+pub(crate) fn rename(target: &Chat, name: &str) -> Result<(), String> {
+    let home = home().ok_or("找不到 Codex 用户目录。")?;
+    let mut db = Connection::open_with_flags(state_file(&home), OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|_| "无法写入本机会话索引。")?;
+    db.busy_timeout(Duration::from_millis(500))
+        .map_err(|_| RENAME_FAILED)?;
+    rename_in(&mut db, target, name, |db| read_snapshot(db, &home))
+}
+
+const RENAME_FAILED: &str = "无法保存名称，请稍后重试。";
+
+fn rename_in(
+    db: &mut Connection,
+    target: &Chat,
+    name: &str,
+    read: impl FnOnce(&Connection) -> Result<Catalog, String>,
+) -> Result<(), String> {
+    // Use the same SQLite snapshot for the ownership/title check and update.
+    // A competing writer invalidates a deferred transaction instead of being overwritten.
+    let tx = db.transaction().map_err(|_| RENAME_FAILED)?;
+    if target.project_only
+        || !read(&tx)?
+            .owned_chat(&target.id)
+            .is_some_and(|c| c.title == target.title)
+    {
+        return Err("会话或名称已变化，请关闭后重试。".into());
+    }
+    if !columns(&tx, "threads")
+        .map_err(|_| RENAME_FAILED)?
+        .contains("name")
+    {
+        return Err("当前客户端的索引不支持重命名。".into());
+    }
+    // Never replace the original title or bump recency. Roll back ambiguous IDs.
+    let changed = tx
+        .execute("UPDATE threads SET name=?1 WHERE id=?2", [name, &target.id])
+        .map_err(|_| RENAME_FAILED)?;
+    if changed != 1 {
+        return Err(RENAME_FAILED.into());
+    }
+    tx.commit().map_err(|_| RENAME_FAILED.into())
 }
 
 fn columns(db: &Connection, table: &str) -> SqlResult<HashSet<String>> {
@@ -1074,6 +1121,67 @@ mod tests {
     const ANCHOR: &str = "00000000-0000-4000-8000-000000000001";
 
     #[test]
+    fn rename_preserves_original_title_order_and_other_threads() -> Result<(), String> {
+        let (mut db, prefs) = fixture().unwrap();
+        db.execute_batch("PRAGMA query_only=OFF").unwrap();
+        let read =
+            |db: &Connection| load(db, Some(&prefs), Some(ANCHOR)).map_err(|e| e.to_string());
+        let mut expected = read(&db)?;
+        let target = expected.owned_chat(ANCHOR).unwrap().clone();
+        let name = "设计 'v2' 📝";
+        rename_in(&mut db, &target, name, read)?;
+        expected
+            .chats
+            .iter_mut()
+            .find(|c| c.id == ANCHOR)
+            .unwrap()
+            .title = name.into();
+        assert_eq!(read(&db)?, expected);
+        assert_eq!(
+            db.query_row("SELECT title FROM threads WHERE id=?1", [ANCHOR], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "sample 1"
+        );
+        assert!(rename_in(&mut db, &target, "stale", read).is_err());
+        assert_eq!(read(&db)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn rename_rechecks_workspace_and_rolls_back_ambiguous_ids() -> SqlResult<()> {
+        let (mut db, prefs) = fixture()?;
+        db.execute_batch("PRAGMA query_only=OFF")?;
+        let target = load(&db, Some(&prefs), Some(ANCHOR))?
+            .owned_chat(ANCHOR)
+            .unwrap()
+            .clone();
+        let other = "00000000-0000-4000-8000-000000000006";
+        let read = |db: &Connection| load(db, None, Some(other)).map_err(|e| e.to_string());
+        assert!(rename_in(&mut db, &target, "wrong owner", read).is_err());
+        let read = |db: &Connection| {
+            load(db, None, Some("00000000-0000-4000-8000-000000000002")).map_err(|e| e.to_string())
+        };
+        db.execute("UPDATE threads SET archived=1 WHERE id=?1", [ANCHOR])?;
+        assert!(rename_in(&mut db, &target, "archived", read).is_err());
+        db.execute("UPDATE threads SET archived=0 WHERE id=?1", [ANCHOR])?;
+        db.execute(
+            "INSERT INTO threads SELECT * FROM threads WHERE id=?1",
+            [ANCHOR],
+        )?;
+        assert!(rename_in(&mut db, &target, "duplicate", read).is_err());
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM threads WHERE name='显示名'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
     fn archive_resolves_latest_rollout_in_current_workspace_by_id() {
         let mut visible = Catalog {
             chats: vec![Chat {
@@ -1086,16 +1194,12 @@ mod tests {
             ..Catalog::default()
         };
         assert_eq!(
-            visible
-                .archive_member(ANCHOR)
-                .unwrap()
-                .history_id
-                .as_deref(),
+            visible.owned_chat(ANCHOR).unwrap().history_id.as_deref(),
             Some("latest")
         );
-        assert!(visible.archive_member("new title").is_none());
+        assert!(visible.owned_chat("new title").is_none());
         visible.waiting_for_workspace = true;
-        assert!(visible.archive_member(ANCHOR).is_none());
+        assert!(visible.owned_chat(ANCHOR).is_none());
     }
 
     #[test]
@@ -1280,14 +1384,14 @@ mod tests {
             let draft = load(&db, Some(&prefs), None)?;
             assert!(!draft.waiting_for_workspace);
             assert_eq!(draft, before);
-            assert!(draft.archive_member(second).is_none());
+            assert!(draft.owned_chat(second).is_none());
         }
         // Keep reading the live index, not a frozen copy of the previous list.
         db.execute_batch(
             "PRAGMA query_only=OFF; UPDATE threads SET name='Updated' WHERE title='sample 1';",
         )?;
         let refreshed = load(&db, Some(&prefs), Some(second))?;
-        assert_eq!(refreshed.archive_member(ANCHOR).unwrap().title, "Updated");
+        assert_eq!(refreshed.owned_chat(ANCHOR).unwrap().title, "Updated");
         // An inactive renderer can still have a saved route from before a switch.
         prefs.execute(
             "INSERT INTO settings VALUES('electron-owner-atoms:first','desktop-last-route-v1',?)",
@@ -1299,7 +1403,7 @@ mod tests {
         let switched = load(&db, Some(&prefs), Some(ANCHOR))?;
         assert_eq!(switched.chats.len(), 1);
         assert_eq!(switched.chats[0].id, second);
-        assert!(switched.archive_member(ANCHOR).is_none());
+        assert!(switched.owned_chat(ANCHOR).is_none());
         Ok(())
     }
 
@@ -1317,7 +1421,7 @@ mod tests {
         let check_hidden = || -> SqlResult<()> {
             let data = load(&db, Some(&prefs), Some(ANCHOR))?;
             assert!(data.waiting_for_workspace && data.chats.is_empty());
-            assert!(data.archive_member(ANCHOR).is_none());
+            assert!(data.owned_chat(ANCHOR).is_none());
             Ok(())
         };
         for bindings in [
@@ -1486,8 +1590,8 @@ mod tests {
         )?;
         let data = load(&db, Some(&prefs), None)?;
         assert_eq!(data.chats.len(), 6);
-        assert!(data.archive_member(id).is_none());
-        assert!(data.archive_member(ANCHOR).is_some());
+        assert!(data.owned_chat(id).is_none());
+        assert!(data.owned_chat(ANCHOR).is_some());
         Ok(())
     }
 
@@ -1522,8 +1626,8 @@ mod tests {
         assert_eq!(chat.id, id);
         assert_eq!(chat.project_id, "/pinned");
         assert!(chat.project_only && chat.history_id.is_none());
-        assert!(catalog.archive_member(id).is_none());
-        assert!(catalog.archive_member(ANCHOR).is_some());
+        assert!(catalog.owned_chat(id).is_none());
+        assert!(catalog.owned_chat(ANCHOR).is_some());
         assert!(load(&db, Some(&prefs), None)?.chats.is_empty());
         prefs.execute(
             "INSERT INTO settings VALUES('global','thread-project-membership-host-ids',?)",

@@ -133,6 +133,31 @@ component RunningArc inherits Rectangle {
     }
 }
 
+component ChatAction inherits TouchArea {
+    in property <Palette> p;
+    in property <string> kind;
+    in property <bool> show-icon;
+    in property <bool> busy;
+    callback triggered();
+    width:clamp(26px*p.scale,22px,30px); height:self.width;
+    enabled:self.visible;
+    mouse-cursor:busy ? default : pointer;
+    accessible-role:button;
+    accessible-action-default=>{if root.visible && !root.busy {root.triggered();}}
+    clicked=>{if !root.busy {root.triggered();}}
+    if root.show-icon: Rectangle {
+        border-radius:6px;
+        opacity:root.busy ? 0.38 : 1;
+        background:root.pressed ? root.p.ink.with-alpha(0.16)
+            : root.has-hover ? root.p.ink.with-alpha(0.09) : transparent;
+        Icon {
+            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+            width:clamp(16px*root.p.scale,14px,18px); height:self.width;
+            kind:root.kind; ink:root.has-hover ? root.p.ink : root.p.sub;
+        }
+    }
+}
+
 export component ChatRow inherits Rectangle {
     in property <Palette> p;
     in property <Chat> item;
@@ -141,6 +166,7 @@ export component ChatRow inherits Rectangle {
     in property <bool> archiving;
     in property <bool> archive-pending;
     callback open();
+    callback rename();
     callback archive();
     property <float> s:p.scale;
     property <length> day-height:item.day==""?0px:29px*s;
@@ -155,8 +181,8 @@ export component ChatRow inherits Rectangle {
     row := Rectangle {
         x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
         property <bool> pending:root.archiving;
-        property <bool> hot:touch.has-hover || archive-area.has-hover;
-        property <bool> show-archive:hot && !pending && !root.item.project-only;
+        property <bool> hot:touch.has-hover || archive-area.has-hover || rename-area.has-hover;
+        property <bool> show-actions:hot && !pending && !root.item.project-only;
         border-radius:8px; background:root.selected?root.p.selected:hot?root.p.hover:transparent;
         if root.selected: Rectangle {
             x:0; y:(parent.height - self.height)/2; width:3px; height:32px*root.s;
@@ -165,17 +191,18 @@ export component ChatRow inherits Rectangle {
         summary := Text {
             x:12px; y:10px*root.s; height:21px*root.s;
             width:max(0px,parent.width - 24px - (row.pending ? root.status-width + 4px
+                : row.show-actions ? archive-area.width + rename-area.width + 3px
                 : root.item.waiting ? root.waiting-width + 4px
-                : root.item.running || row.show-archive ? archive-area.width : 0px));
+                : root.item.running ? archive-area.width : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
-        if root.item.waiting && !row.pending && !row.show-archive: WaitingBadge {
+        if root.item.waiting && !row.pending && !row.show-actions: WaitingBadge {
             p:root.p; width:root.waiting-width;
             x:parent.width - self.width - 9px;
             y:summary.y + (summary.height - self.height)/2;
         }
-        if root.item.running && !root.item.waiting && !row.pending && !row.show-archive && root.animate-running: RunningArc {
+        if root.item.running && !root.item.waiting && !row.pending && !row.show-actions && root.animate-running: RunningArc {
             width:root.ring-size; height:self.width; ink:root.p.accent;
             x:archive-area.x + (archive-area.width - self.width)/2;
             y:summary.y + (summary.height - self.height)/2;
@@ -216,26 +243,20 @@ export component ChatRow inherits Rectangle {
         }
         // Keep the hit target above the row even when entering from the right.
         // Only the glyph depends on hover, so the first click never falls through.
-        archive-area := TouchArea {
-            visible:!row.pending && !root.item.project-only; enabled:self.visible;
-            width:clamp(26px*root.s,22px,30px); height:self.width;
+        rename-area := ChatAction {
+            visible:archive-area.visible; show-icon:row.show-actions;
+            p:root.p; kind:"rename"; busy:root.archive-pending;
+            x:archive-area.x - self.width - 3px; y:archive-area.y;
+            accessible-label:"重命名会话「"+root.item.title+"」";
+            triggered=>{root.rename();}
+        }
+        archive-area := ChatAction {
+            visible:!row.pending && !root.item.project-only; show-icon:row.show-actions;
+            p:root.p; kind:"archive"; busy:root.archive-pending;
             x:parent.width - self.width - 6px;
             y:summary.y + (summary.height - self.height)/2;
-            mouse-cursor:root.archive-pending ? default : pointer; accessible-role:button;
             accessible-label:"归档会话「"+root.item.title+"」";
-            accessible-action-default=>{if !row.pending && !root.archive-pending {root.archive();}}
-            clicked=>{if !row.pending && !root.archive-pending {root.archive();}}
-            if row.show-archive: Rectangle {
-                border-radius:6px;
-                opacity:root.archive-pending ? 0.38 : 1;
-                background:archive-area.pressed ? root.p.ink.with-alpha(0.16)
-                    : archive-area.has-hover ? root.p.ink.with-alpha(0.09) : transparent;
-                Icon {
-                    x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
-                    width:clamp(16px*root.s,14px,18px); height:self.width;
-                    kind:"archive"; ink:archive-area.has-hover ? root.p.ink : root.p.sub;
-                }
-            }
+            triggered=>{root.archive();}
         }
     }
 }

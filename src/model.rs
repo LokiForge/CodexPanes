@@ -390,15 +390,6 @@ impl State {
         ui.set_waiting_for_workspace(self.catalog.waiting_for_workspace);
     }
 
-    pub fn archive_target(&self, id: &str) -> Option<&crate::catalog::Chat> {
-        if self.catalog.waiting_for_workspace {
-            return None;
-        }
-        self.catalog
-            .chats
-            .iter()
-            .find(|chat| chat.id == id && !chat.project_only)
-    }
     pub fn destination(&self, kind: &str, key: &str) -> Result<Destination, &'static str> {
         if kind == "chat" {
             if !self.catalog.chats.iter().any(|row| row.id == key) {

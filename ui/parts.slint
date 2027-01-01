@@ -37,6 +37,7 @@ export component Icon inherits Rectangle {
     if root.kind == "down": Glyph { tint: root.ink; commands: "m5 9 7 7 7-7"; stroke-width: 2.1px; }
     if root.kind == "folder": Glyph { tint: root.ink; commands: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2Z"; }
     if root.kind == "archive": Glyph { tint: root.ink; commands: "M3 4h18v4H3ZM5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"; }
+    if root.kind == "rename": Glyph { tint: root.ink; commands: "M4 16 16.5 3.5a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"; }
     if root.kind == "list": Glyph { tint: root.ink; commands: "M2.5 6H4M2.5 12H4M2.5 18H4M8 6h13M8 12h13M8 18h13"; }
     if root.kind == "bubble": Glyph { tint: root.ink; commands: "M5 3.5h14q2 0 2 2v10q0 2-2 2H9L3 21V5.5q0-2 2-2Z"; }
     if root.kind == "question": Glyph {

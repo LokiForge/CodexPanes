@@ -479,6 +479,26 @@ fn exercise(output: &Path) -> Check {
     publish(0, &busy);
     // Exercise real Slint hit targets, not only the model callbacks.
     let second = rows.row_data(1).ok_or("second conversation")?;
+    click(&window, 424., 171.);
+    require(
+        ui.get_renaming()
+            && ui.get_chat_left() < 0.
+            && ui.get_archiving_id().is_empty()
+            && ui.get_active_id() == first.key,
+        "rename activated or archived a conversation",
+    )?;
+    preview(&window, output, "rename.png")?;
+    key(&window, " ");
+    key(&window, Key::Return);
+    require(
+        ui.get_renaming() && !ui.get_rename_saving() && !ui.get_rename_error().is_empty(),
+        "blank name accepted",
+    )?;
+    key(&window, Key::Escape);
+    require(
+        !ui.get_renaming() && ui.get_sessions() == rows,
+        "cancel rename",
+    )?;
     window.dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(453., 171.),
     });
@@ -1108,6 +1128,42 @@ fn exercise(output: &Path) -> Check {
     ui.set_active_id(second.key.clone());
     let revision = app.borrow().catalog_revision;
     publish(revision, &[second.key.as_str()]);
+    click(&window, 154., 171.);
+    require(ui.get_renaming(), "narrow rename target")?;
+    preview(&window, output, "rename-narrow.png")?;
+    key(&window, "新");
+    key(&window, "名");
+    key(&window, Key::Return);
+    app.borrow_mut().poll(&ui);
+    require(
+        !ui.get_renaming()
+            && ui.get_active_id() == second.key
+            && ui
+                .get_sessions()
+                .row_data(1)
+                .is_some_and(|row| row.key == second.key && row.title == "新名" && row.running),
+        "rename changed selection, ordering or activity",
+    )?;
+    ui.invoke_search();
+    ui.set_query("新名".into());
+    action("search", "新名");
+    require(
+        ui.get_sessions().row_count() == 1,
+        "renamed title not searchable",
+    )?;
+    click(&window, 154., 103.);
+    require(ui.get_renaming(), "rename from search results")?;
+    key(&window, "改");
+    click(&window, 158., 278.);
+    app.borrow_mut().poll(&ui);
+    require(
+        !ui.get_renaming()
+            && ui.get_searching()
+            && ui.get_query() == "新名"
+            && ui.get_sessions().row_count() == 0,
+        "save button did not reapply the search filter",
+    )?;
+    ui.invoke_back();
     require(
         ui.get_sessions()
             .iter()
@@ -1202,8 +1258,9 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar, standalone and project row actions in wide and narrow views passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
+                "Rename, blank input, cancellation, search and active conversation passed\n",
                 "Update badge, version and release actions passed offline\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-seven PNG previews\n"
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-nine PNG previews\n"
             ))?;
             Ok(())
         }
