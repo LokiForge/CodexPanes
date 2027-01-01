@@ -36,6 +36,14 @@ pub struct Host {
 impl Host {
     pub fn layout(&self, collapsed: bool, width: Option<f64>, scale: f64) -> (Viewport, bool) {
         let d = self.dpi;
+        // Windows may have an invite row below the account row. Keep both
+        // clear until UIA has measured the actual footer.
+        let footer = if cfg!(windows) {
+            ((46. + 48.) * scale.max(1.) * d).ceil() as u32
+        } else {
+            (46. * scale * d).round() as u32
+        };
+        let fallback_bottom = self.height.saturating_sub(footer);
         let frame = if let Some(bounds) = self.viewport {
             bounds
         } else {
@@ -45,33 +53,34 @@ impl Host {
                 .filter(|v| (160.0..=1600.0).contains(v))
                 .unwrap_or(estimate)
                 .min(available);
-            // The two window managers reserve different heights for native controls.
-            let (top, bottom_px) = if cfg!(windows) {
-                // On Windows the account row (46 DIPs) can have an invite
-                // row (48 DIPs) below it. Reserve both until UIA measures
-                // the actual footer. A smaller text setting must not clip it.
-                (
-                    self.titlebar + 118. * scale,
-                    ((46. + 48.) * scale.max(1.) * d).ceil(),
-                )
-            } else {
-                (self.titlebar + 98. * scale, (46. * scale * d).round())
-            };
+            let top = self.titlebar + (if cfg!(windows) { 118. } else { 98. }) * scale;
             let t = (top * d).round() as u32;
             Viewport {
                 x: self.x,
                 y: self.y + t as i32,
                 width: (w * d).floor() as u32,
-                height: self.height.saturating_sub(t + bottom_px as u32),
+                height: fallback_bottom.saturating_sub(t),
             }
         };
         let min_h = if self.viewport.is_some() { 128. } else { 240. };
         if collapsed || f64::from(frame.width) < 210. * d || f64::from(frame.height) < min_h * d {
             let h = (58. * d).round() as u32;
+            // Leave about two rows below the tab in Recents. Reduce the
+            // gap in short windows so the tab stays in the lower quarter.
+            // Windows reports a tab-sized placeholder for a hidden sidebar.
+            let (bottom, space) = if frame.height > h {
+                let top = frame.y.saturating_sub(self.y).max(0) as u32;
+                let height = frame.height.min(self.height.saturating_sub(top));
+                (top.min(self.height) + height, height)
+            } else {
+                (fallback_bottom, fallback_bottom)
+            };
+            let gap = ((64. * d).round() as u32).min(space.saturating_sub(h) / 4);
+            let offset = bottom.saturating_sub(h + gap);
             return (
                 Viewport {
                     x: self.x,
-                    y: self.y + self.height.saturating_sub(h) as i32 / 2,
+                    y: self.y + offset as i32,
                     width: (38. * d).round() as u32,
                     height: h,
                 },
@@ -221,7 +230,7 @@ mod tests {
         let (tab, mini) = host.layout(true, None, 1.);
         assert!(mini);
         assert_eq!((tab.x, tab.width, tab.height), (-1800, 48, 73));
-        assert!((tab.y + tab.height as i32 / 2 - 516).abs() <= 1);
+        assert_eq!(tab.y + tab.height as i32 + 80, full.y + full.height as i32);
         let measured = Viewport {
             x: -1800,
             y: 186,
@@ -238,5 +247,61 @@ mod tests {
         host.viewport = None;
         assert!(host.layout(false, Some(201.), 1.).1);
         assert!(!host.layout(false, Some(440.), 1.).1);
+    }
+
+    #[test]
+    fn collapsed_tab_leaves_two_rows_above_the_footer_and_follows_the_window() {
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut host = Host {
+                x: -2560,
+                y: -195,
+                width: 2560,
+                height: 1390,
+                dpi,
+                viewport: Some(Viewport {
+                    x: -2560,
+                    y: -7,
+                    width: 559,
+                    height: 1084,
+                }),
+                titlebar: 32.,
+            };
+            let (tab, compact) = host.layout(true, None, 1.);
+            assert!(compact);
+            assert_eq!(tab.x, host.x);
+            assert_eq!(tab.y + tab.height as i32, 1077 - (64. * dpi).round() as i32);
+            if dpi == 1.25 {
+                assert_eq!(tab.y + tab.height as i32 / 2, 960);
+            }
+            host.viewport = None;
+            let fallback = host.layout(true, None, 1.).0;
+            host.viewport = Some(Viewport { y: host.y, ..tab });
+            assert_eq!(host.layout(false, None, 1.), (fallback, true));
+        }
+    }
+
+    #[test]
+    fn short_sidebars_keep_the_tab_inside_the_scroll_area() {
+        let mut host = Host {
+            x: 300,
+            y: 60,
+            width: 600,
+            height: 400,
+            dpi: 1.,
+            viewport: None,
+            titlebar: 32.,
+        };
+        for height in [65, 100, 160, 210] {
+            host.viewport = Some(Viewport {
+                x: host.x,
+                y: 170,
+                width: 190,
+                height,
+            });
+            let (tab, compact) = host.layout(false, None, 1.);
+            assert!(compact);
+            assert!(tab.y >= 170 + (height as i32 - tab.height as i32) * 3 / 4);
+            assert!(tab.y + tab.height as i32 <= 170 + height as i32);
+        }
     }
 }
