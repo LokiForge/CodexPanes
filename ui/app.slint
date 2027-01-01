@@ -36,6 +36,7 @@ export component Panel inherits Window {
     in property <string> filter-title;
     in property <bool> filtered;
     in property <bool> project-filter;
+    in property <bool> cloud-project;
     in property <float> left;
     in-out property <bool> settings;
     in-out property <bool> showing-projects;
@@ -52,7 +53,8 @@ export component Panel inherits Window {
         ? -1 : right.x / 1px;
     out property <float> chat-top: root.head / 1px;
     private property <bool> tight: right.width < max(246px, (root.narrow?278px:250px)*root.s);
-    private property <length> tool-space: root.tight ? 112px : 148px;
+    private property <length> tool-space: root.cloud-project
+        ? (root.tight ? 58px : 78px) : (root.tight ? 112px : 148px);
     callback action(string,string);
     callback resize-pane(float);
     public function close-search() {
@@ -115,8 +117,8 @@ export component Panel inherits Window {
                         width:root.tool-space - (root.tight?4px:8px); height:32px;
                         x:parent.width - root.tool-space; y:(parent.height - self.height)/2;
                         spacing:root.tight?1px:4px;
-                        Action { p:root.p;kind:"new";label:"新建会话";triggered=>{root.action("new","");} }
-                        Action { p:root.p;kind:"search";label:"搜索会话";triggered=>{root.search();} }
+                        if !root.cloud-project: Action { p:root.p;kind:"new";label:"新建会话";triggered=>{root.action("new","");} }
+                        if !root.cloud-project: Action { p:root.p;kind:"search";label:"搜索会话";triggered=>{root.search();} }
                         Rectangle {
                             Action {
                                 p:root.p; kind:"settings";
@@ -166,7 +168,20 @@ export component Panel inherits Window {
                     p:root.p; x:parent.width - self.width; y:root.head; height:chats.height;
                     extent:chats.content-height; offset<=>chats.content-y;
                 }
-                if !root.project-mode && (root.waiting-for-workspace || root.sessions.length==0): Text {
+                if !root.project-mode && root.cloud-project: VerticalLayout {
+                    x:10px; y:root.head; width:parent.width - 20px; height:parent.height - root.head;
+                    alignment:center; spacing:12px;
+                    Text {
+                        text:"请在原生侧栏打开此项目\n查看或新建云端会话";
+                        wrap:word-wrap; horizontal-alignment:center; color:root.p.sub; font-size:13px;
+                    }
+                    Action {
+                        p:root.p; label:"显示原生侧栏"; caption:self.label;
+                        height:34px; border-color:root.p.line; border-width:1px;
+                        triggered=>{root.action("collapse","");}
+                    }
+                }
+                if !root.project-mode && !root.cloud-project && (root.waiting-for-workspace || root.sessions.length==0): Text {
                     x:12px;y:root.head;width:parent.width - 24px;height:max(1px,parent.height - root.head);
                     text:root.waiting-for-workspace?"等待 ChatGPT 同步会话":root.notice!=""?"":root.searching?"没有匹配的会话":"暂无本地会话";
                     wrap:word-wrap;

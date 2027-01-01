@@ -1174,8 +1174,43 @@ fn exercise(output: &Path) -> Check {
             && ui.get_notice().is_empty(),
         "standalone toolbar in the projectless filter",
     )?;
-    action("collapse", "");
-    require(app.borrow().user_fold, "collapse callback")?;
+    // A cloud project has no local path. Even clicking its trailing icon
+    // selects the project instead of trying to create a local conversation.
+    {
+        let mut c = app.borrow_mut();
+        let mut data = c.state.catalog.clone();
+        data.projects.insert(
+            1,
+            Project {
+                id: "chatgpt:project:g-p-demo".into(),
+                name: "创意记录".into(),
+                section_id: "pinned".into(),
+                section_name: "已置顶".into(),
+                ..Project::default()
+            },
+        );
+        c.state.apply_catalog(data);
+        c.state.draw(&ui);
+    }
+    click(&window, 164., 141.);
+    require(
+        ui.get_cloud_project()
+            && ui.get_filter_title() == "创意记录"
+            && ui.get_notice().is_empty()
+            && ui.get_sessions().row_count() == 0,
+        "cloud project selection",
+    )?;
+    preview(&window, output, "cloud.png")?;
+    click(&window, 330., 410.);
+    require(
+        app.borrow().user_fold,
+        "show native sidebar from cloud project",
+    )?;
+    action("all", "");
+    require(
+        !ui.get_cloud_project() && ui.get_sessions().row_count() == 23,
+        "leave cloud project",
+    )?;
     ui.set_compact(true);
     require(ui.get_chat_left() < 0., "edge tab stays focusable")?;
     window.set_size(PhysicalSize::new(38, 58));
@@ -1203,7 +1238,8 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "New chat toolbar, standalone and project row actions in wide and narrow views passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
                 "Update badge, version and release actions passed offline\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-seven PNG previews\n"
+                "Cloud project selection and native sidebar handoff passed\n",
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-eight PNG previews\n"
             ))?;
             Ok(())
         }

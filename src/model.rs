@@ -312,6 +312,7 @@ impl State {
                     list.push(Entry {
                         key: p.id.as_str().into(),
                         label: p.name.as_str().into(),
+                        cloud: p.is_chatgpt(),
                         waiting: waiting.contains(p.id.as_str()),
                         ..base.clone()
                     });
@@ -325,6 +326,8 @@ impl State {
         ui.set_filter_title(self.filter.title(&self.catalog.projects).into());
         ui.set_filtered(self.filter != Filter::All);
         ui.set_project_filter(matches!(self.filter, Filter::Project(_)));
+        ui.set_cloud_project(matches!(&self.filter, Filter::Project(id)
+            if self.catalog.projects.iter().any(|p| p.id == *id && p.is_chatgpt())));
         let keyword = ui.get_query().trim().to_lowercase();
         let allowed: HashMap<_, _> = self
             .catalog
@@ -421,7 +424,11 @@ impl State {
             (Filter::Section(_), _) => return Ok(Destination::Link("codex://threads/new".into())),
             _ => return Ok(Destination::Standalone),
         };
-        if !self.catalog.projects.iter().any(|p| p.id == path)
+        if !self
+            .catalog
+            .projects
+            .iter()
+            .any(|p| p.id == path && !p.is_chatgpt())
             || !std::path::Path::new(path).is_absolute()
             || !std::path::Path::new(path).is_dir()
         {
