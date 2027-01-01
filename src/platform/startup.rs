@@ -55,6 +55,41 @@ fn owned(kind: u32, value: &[u16], expected: &[u16]) -> bool {
     kind == REG_SZ && value == expected
 }
 
+// Only an explicit enable may replace a missing copy. Match the entire
+// command we generate, including Windows' numbered download names. A missing
+// drive, inaccessible directory or any existing file is still a conflict.
+fn stale_copy(kind: u32, value: &[u16]) -> bool {
+    if kind != REG_SZ {
+        return false;
+    }
+    let Ok(text) = String::from_utf16(value) else {
+        return false;
+    };
+    let Some(raw) = text
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix("\" --follow\0"))
+    else {
+        return false;
+    };
+    let path = Path::new(raw);
+    if !command(path).is_ok_and(|c| c == value) {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    let numbered = name
+        .strip_prefix("codexpanes (")
+        .and_then(|s| s.strip_suffix(").exe"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    (name == "codexpanes.exe" || numbered)
+        && path.parent().is_some_and(Path::is_dir)
+        && path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 struct RunKey(HKEY);
 
 impl Drop for RunKey {
@@ -94,7 +129,7 @@ impl RunKey {
         }
     }
 
-    fn registered(&self, expected: &[u16]) -> Result<bool, String> {
+    fn registered(&self, expected: &[u16], enabling: bool) -> Result<bool, String> {
         let mut value = [0u16; LIMIT];
         let mut bytes = std::mem::size_of_val(&value) as u32;
         let mut kind = 0;
@@ -116,6 +151,11 @@ impl RunKey {
             {
                 Ok(true)
             }
+            ERROR_SUCCESS
+                if enabling && bytes % 2 == 0 && stale_copy(kind, &value[..bytes as usize / 2]) =>
+            {
+                Ok(false)
+            }
             ERROR_SUCCESS | ERROR_MORE_DATA => Err(CONFLICT.into()),
             _ => Err(format!("无法读取分栏启动项（Windows {status}）。")),
         }
@@ -131,7 +171,7 @@ pub fn enabled() -> bool {
     let Ok(expected) = current_command() else {
         return false;
     };
-    key.registered(&expected).unwrap_or(false)
+    key.registered(&expected, false).unwrap_or(false)
 }
 
 pub fn set_enabled(enable: bool) -> Result<(), String> {
@@ -139,7 +179,7 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
     let Some(key) = RunKey::open(Some(enable))? else {
         return Ok(());
     };
-    if key.registered(&expected)? == enable {
+    if key.registered(&expected, enable)? == enable {
         return Ok(());
     }
     let status = unsafe {
@@ -194,6 +234,30 @@ mod tests {
         }
         let long = format!(r"C:\{}\CodexPanes.exe", "x".repeat(LIMIT));
         assert!(command(Path::new(&long)).is_err());
+    }
+
+    #[test]
+    fn replace_only_a_missing_known_copy_in_an_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["CodexPanes.exe", "CodexPanes (1).exe"] {
+            let path = dir.path().join(name);
+            let value = command(&path).unwrap();
+            assert!(stale_copy(REG_SZ, &value));
+            assert!(!stale_copy(0, &value));
+            assert!(!stale_copy(REG_SZ, &value[..value.len() - 1]));
+            std::fs::write(path, b"existing").unwrap();
+            assert!(!stale_copy(REG_SZ, &value));
+        }
+        for name in [
+            "other.exe",
+            "CodexPanes (test).exe",
+            r"missing\CodexPanes.exe",
+        ] {
+            assert!(!stale_copy(
+                REG_SZ,
+                &command(&dir.path().join(name)).unwrap()
+            ));
+        }
     }
 
     #[test]

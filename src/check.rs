@@ -110,6 +110,7 @@ fn sample() -> Result<State, Box<dyn Error>> {
         .iter()
         .enumerate()
         .map(|(i, &title)| Chat {
+            project_only: false,
             id: format!("00000000-0000-4000-8000-{:012}", i + 1),
             history_id: Some(format!("00000000-0000-4000-8000-{:012}", i + 1)),
             title: title.into(),

@@ -365,6 +365,7 @@ impl State {
             previous = Some(date);
             let accent = self.paint(&p.section_id).1;
             visible.push(Chat {
+                project_only: c.project_only,
                 key: c.id.as_str().into(),
                 running: self.activity.get(&c.id) == Some(&Status::Running),
                 waiting: self.activity.get(&c.id) == Some(&Status::Waiting),
@@ -393,7 +394,10 @@ impl State {
         if self.catalog.waiting_for_workspace {
             return None;
         }
-        self.catalog.chats.iter().find(|chat| chat.id == id)
+        self.catalog
+            .chats
+            .iter()
+            .find(|chat| chat.id == id && !chat.project_only)
     }
     pub fn destination(&self, kind: &str, key: &str) -> Result<Destination, &'static str> {
         if kind == "chat" {

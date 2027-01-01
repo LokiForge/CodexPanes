@@ -156,7 +156,7 @@ export component ChatRow inherits Rectangle {
         x:8px; y:root.day-height + 1px*root.s; width:parent.width - 16px; height:66px*root.s;
         property <bool> pending:root.archiving;
         property <bool> hot:touch.has-hover || archive-area.has-hover;
-        property <bool> show-archive:hot && !pending;
+        property <bool> show-archive:hot && !pending && !root.item.project-only;
         border-radius:8px; background:root.selected?root.p.selected:hot?root.p.hover:transparent;
         if root.selected: Rectangle {
             x:0; y:(parent.height - self.height)/2; width:3px; height:32px*root.s;
@@ -166,7 +166,7 @@ export component ChatRow inherits Rectangle {
             x:12px; y:10px*root.s; height:21px*root.s;
             width:max(0px,parent.width - 24px - (row.pending ? root.status-width + 4px
                 : root.item.waiting ? root.waiting-width + 4px
-                : root.item.running || row.hot ? archive-area.width : 0px));
+                : root.item.running || row.show-archive ? archive-area.width : 0px));
             vertical-alignment:center; overflow:elide; text:root.item.title; color:root.p.ink;
             font-size:14px*root.s; font-weight:root.selected?600:400;
         }
@@ -217,7 +217,7 @@ export component ChatRow inherits Rectangle {
         // Keep the hit target above the row even when entering from the right.
         // Only the glyph depends on hover, so the first click never falls through.
         archive-area := TouchArea {
-            visible:!row.pending; enabled:!row.pending;
+            visible:!row.pending && !root.item.project-only; enabled:self.visible;
             width:clamp(26px*root.s,22px,30px); height:self.width;
             x:parent.width - self.width - 6px;
             y:summary.y + (summary.height - self.height)/2;

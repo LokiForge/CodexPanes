@@ -10,7 +10,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
-    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+    Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+    },
     System::{LibraryLoader::GetModuleHandleW, Registry::*, Threading::*},
     UI::{
         HiDpi::GetDpiForWindow,
@@ -669,6 +672,29 @@ impl Native {
         }
         let exe = std::path::PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
         Some(exe.parent()?.join("resources").join("codex.exe"))
+    }
+
+    // ChatGPT can change its window appearance independently of both the
+    // Windows default and config.toml. Query only the selected desktop client.
+    pub fn window_dark(&self) -> Option<bool> {
+        let client = self.client.as_ref()?;
+        if pid(client.hwnd) != client.pid {
+            return None;
+        }
+        Self::read_dark_mode(client.hwnd)
+    }
+
+    fn read_dark_mode(hwnd: HWND) -> Option<bool> {
+        let mut dark = 0i32;
+        let hr = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&mut dark as *mut i32).cast(),
+                size_of::<i32>() as u32,
+            )
+        };
+        (hr >= 0).then_some(dark != 0)
     }
 
     pub fn system_dark(&self) -> bool {
@@ -2052,6 +2078,29 @@ mod tests {
     const FLAGS: u32 = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
     // All fixture HWNDs share the desktop's z-order, including hidden ones.
     static FIXTURE_STACK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn desktop_mode_changes_without_a_config_write() {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        let _stack = FIXTURE_STACK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let host = Fixture::new();
+            for dark in [1i32, 0, 1] {
+                let hr = DwmSetWindowAttribute(
+                    host.0,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                    (&dark as *const i32).cast(),
+                    size_of::<i32>() as u32,
+                );
+                if hr < 0 {
+                    // Older Windows versions may not support the attribute.
+                    assert_eq!(Native::read_dark_mode(host.0), None);
+                    return;
+                }
+                assert_eq!(Native::read_dark_mode(host.0), Some(dark != 0));
+            }
+        }
+    }
 
     #[test]
     fn guarded_pane_stays_above_repeated_client_raises_then_returns_to_normal() {

@@ -298,7 +298,11 @@ impl Theme {
     }
 
     pub fn palette(&self, system_dark: bool) -> Palette {
-        let dark = self.dark_mode.unwrap_or(system_dark);
+        self.window_palette(None, system_dark)
+    }
+
+    pub fn window_palette(&self, window_dark: Option<bool>, system_dark: bool) -> Palette {
+        let dark = window_dark.or(self.dark_mode).unwrap_or(system_dark);
         let chrome = if dark { &self.dark } else { &self.light };
         let surface = chrome
             .surface
@@ -466,6 +470,16 @@ mod tests {
         theme.dark.other_preset = true;
         assert_eq!(theme.palette(true).material_tint, None);
         assert!(theme.palette(false).material_tint.is_some());
+    }
+
+    #[test]
+    fn live_window_mode_overrides_stale_settings_and_can_change_both_ways() {
+        let theme = Theme::parse(&b"[desktop]\nappearanceTheme='light'"[..]).unwrap();
+        assert!(theme.window_palette(Some(true), false).dark);
+        assert!(!theme.window_palette(Some(false), true).dark);
+        assert!(!theme.window_palette(None, true).dark);
+        assert!(Theme::default().window_palette(None, true).dark);
+        assert!(!Theme::default().window_palette(None, false).dark);
     }
 
     #[test]

@@ -309,8 +309,14 @@ impl Controller {
                 Update::Preferences(theme, width) => {
                     self.pending_settings = false;
                     self.sidebar = width;
-                    let palette =
-                        theme.palette(self.native.as_ref().is_some_and(Native::system_dark));
+                    #[cfg(windows)]
+                    let window_dark = self.native.as_ref().and_then(Native::window_dark);
+                    #[cfg(not(windows))]
+                    let window_dark = None;
+                    let palette = theme.window_palette(
+                        window_dark,
+                        self.native.as_ref().is_some_and(Native::system_dark),
+                    );
                     if palette != self.state.palette || self.state.scale != theme.scale() {
                         self.state.scale = theme.scale();
                         self.state.palette = palette;
@@ -462,6 +468,17 @@ impl Controller {
             self.next_host = now + Duration::from_millis(delay);
             return;
         };
+        #[cfg(windows)]
+        if !self.visible {
+            // The host is first known after sample(). Paint it correctly before showing.
+            let palette = self
+                .theme
+                .window_palette(native.window_dark(), native.system_dark());
+            if self.state.palette != palette {
+                self.state.palette = palette;
+                self.state.draw(ui);
+            }
+        }
         let (target, compact) = host.layout(self.user_fold, self.sidebar, self.state.scale);
         if !self.visible || ui.get_compact() != compact {
             ui.set_pause_indicators(compact);

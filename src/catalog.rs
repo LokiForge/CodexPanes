@@ -30,6 +30,9 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Chat {
     pub id: String,
+    // A local project can retain chats created under a previous user ID.
+    // Project membership alone never grants history or archive access.
+    pub project_only: bool,
     pub history_id: Option<String>,
     pub title: String,
     pub project_id: String,
@@ -75,7 +78,7 @@ impl Catalog {
         if self.waiting_for_workspace {
             return None;
         }
-        self.chats.iter().find(|c| c.id == id)
+        self.chats.iter().find(|c| c.id == id && !c.project_only)
     }
 }
 
@@ -412,10 +415,19 @@ fn workspace_owner(
         return Ok(None);
     }
     let scope = format!("electron-owner-atoms:{token}");
+    let bound = bound_owner(db, prefs, &scope)?;
     if let Some(id) = last_workspace(db, prefs, Some(&scope))? {
-        return owner(db, fields, Some(&id));
+        let route = owner(db, fields, Some(&id))?;
+        // Opening a project chat created by another user must not switch the
+        // active user, expose their standalone chats, or unlock their archives.
+        if let (Some(active), Some(selected)) = (&bound, &route) {
+            if active[0] == selected[0] {
+                return Ok(bound);
+            }
+        }
+        return Ok(route);
     }
-    bound_owner(db, prefs, &scope)
+    Ok(bound)
 }
 
 pub fn sidebar_width() -> Option<f64> {
@@ -494,7 +506,7 @@ fn shared_sidebar(prefs: &Connection) -> SqlResult<Value> {
     let scope = scope_column(prefs)?;
     let mut stmt = prefs.prepare(&format!(
         "SELECT key, value FROM settings WHERE {scope}='global' AND key IN (
-           'projectless-thread-ids','thread-project-assignments',
+           'projectless-thread-ids','thread-project-assignments','thread-project-membership-host-ids',
            'app-server-project-id-by-legacy-project-id-by-host','local-projects',
            'pinned-project-ids','project-order')"
     ))?;
@@ -524,7 +536,12 @@ struct Thread {
     cwd: String,
 }
 
-fn threads(db: &Connection, fields: &HashSet<String>, owner: &Owner) -> SqlResult<Vec<Thread>> {
+fn threads(
+    db: &Connection,
+    fields: &HashSet<String>,
+    owner: &Owner,
+    local_ids: &[&str],
+) -> SqlResult<Vec<Thread>> {
     let mut titles = Vec::new();
     for key in ["name", "title"] {
         if fields.contains(key) {
@@ -546,7 +563,8 @@ fn threads(db: &Connection, fields: &HashSet<String>, owner: &Owner) -> SqlResul
         return Err(rusqlite::Error::InvalidQuery);
     }
     let mut filters = vec![String::from(
-        "t.creator_account_id=? AND t.creator_user_id=?",
+        "t.creator_account_id=?1 AND (t.creator_user_id=?2 OR
+           (length(trim(t.creator_user_id))>0 AND t.id IN (SELECT value FROM json_each(?3))))",
     )];
     if fields.contains("archived") {
         filters.push("t.archived=0".into());
@@ -597,14 +615,18 @@ fn threads(db: &Connection, fields: &HashSet<String>, owner: &Owner) -> SqlResul
         ""
     };
     let sql = format!(
-        "SELECT t.id, coalesce({},''), {project}, {cwd}, coalesce({},0) AS activity, {rollout}
+        "SELECT t.id, coalesce({},''), {project}, {cwd}, coalesce({},0) AS activity, {rollout}, t.creator_user_id<>?2
          FROM threads t WHERE {} ORDER BY activity DESC, {tie} t.id DESC",
         titles.join(","),
         times.join(","),
         filters.join(" AND ")
     );
     let mut stmt = db.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(owner))?;
+    let mut rows = stmt.query(rusqlite::params![
+        owner[0],
+        owner[1],
+        serde_json::json!(local_ids).to_string()
+    ])?;
     let mut seen = HashSet::new();
     let mut results = Vec::new();
     while let Some(row) = rows.next()? {
@@ -617,9 +639,15 @@ fn threads(db: &Connection, fields: &HashSet<String>, owner: &Owner) -> SqlResul
         {
             continue;
         }
+        let project_only: bool = row.get(6)?;
         results.push(Thread {
             chat: Chat {
-                history_id: activity::history_id(&id, row.get_ref(5)?.as_str().ok()),
+                project_only,
+                history_id: if project_only {
+                    None
+                } else {
+                    activity::history_id(&id, row.get_ref(5)?.as_str().ok())
+                },
                 id,
                 title,
                 project_id: row.get(2)?,
@@ -723,20 +751,40 @@ impl Projects {
         self.by_path.entry(lookup).or_insert(index);
     }
 
-    fn read(
-        db: &Connection,
-        settings: &Value,
-        threads: &[Thread],
-        unassigned: &HashSet<&str>,
-    ) -> SqlResult<Self> {
+    // The native index can retain rows after "Remove project". Prefer the
+    // desktop roster when its membership and order agree in one snapshot.
+    // A partial migration or malformed row must not hide native projects.
+    fn desktop_roster(settings: &Value) -> bool {
+        let Some(local) = settings["local-projects"].as_object() else {
+            return false;
+        };
+        let Some(order) = settings["project-order"].as_array() else {
+            return false;
+        };
+        let ids: HashSet<_> = strings(&settings["project-order"]).collect();
+        !local.is_empty()
+            && ids.len() == order.len()
+            && ids.len() == local.len()
+            && local.iter().all(|(key, project)| {
+                !key.is_empty()
+                    && ids.contains(key.as_str())
+                    && project["id"] == key.as_str()
+                    && project["rootPaths"].as_array().is_some_and(|paths| {
+                        !paths.is_empty()
+                            && paths.iter().all(|p| p.as_str().and_then(folder).is_some())
+                    })
+            })
+    }
+
+    fn read(db: &Connection, settings: &Value) -> SqlResult<(Self, bool)> {
         let mut result = Self::default();
         let project = columns(db, "projects")?;
         let root = columns(db, "project_roots")?;
-        if project.contains("id")
+        let native = project.contains("id")
             && project.contains("name")
             && root.contains("project_id")
-            && root.contains("path")
-        {
+            && root.contains("path");
+        if native && !Self::desktop_roster(settings) {
             let p = if project.contains("position") {
                 "p.position,"
             } else {
@@ -765,14 +813,6 @@ impl Projects {
                     result.add(key, project["name"].as_str().unwrap_or(""), path);
                 }
             }
-            if result.projects.is_empty() {
-                // Derive folders only from the validated, owner-filtered set.
-                for row in threads {
-                    if !unassigned.contains(row.chat.id.as_str()) {
-                        result.add(&row.cwd, "", &row.cwd);
-                    }
-                }
-            }
         }
         for (host, mappings) in
             items(&settings["app-server-project-id-by-legacy-project-id-by-host"])
@@ -791,7 +831,29 @@ impl Projects {
                 }
             }
         }
-        Ok(result)
+        Ok((result, native))
+    }
+
+    // Only an explicit assignment to a known local project qualifies. Older
+    // assignments may lack a host ID. Never infer shared membership from cwd.
+    fn local_assignments<'a>(
+        &self,
+        settings: &'a Value,
+        unassigned: &HashSet<&str>,
+    ) -> Vec<&'a str> {
+        let hosts = &settings["thread-project-membership-host-ids"];
+        items(&settings["thread-project-assignments"])
+            .filter(|(id, assignment)| {
+                assignment["projectKind"] == "local"
+                    && assignment["projectId"]
+                        .as_str()
+                        .is_some_and(|key| self.by_key.contains_key(key))
+                    && !unassigned.contains(id.as_str())
+                    && hosts.get(id.as_str()).is_none_or(|host| host == "local")
+                    && valid_id(id).is_some()
+            })
+            .map(|(id, _)| id.as_str())
+            .collect()
     }
 
     fn resolve(
@@ -945,16 +1007,37 @@ fn load(db: &Connection, prefs: Option<&Connection>, thread: Option<&str>) -> Sq
         return Err(rusqlite::Error::InvalidQuery);
     }
     let identity = workspace_owner(db, &fields, prefs, thread)?;
+    let mut settings = prefs.map(shared_sidebar).transpose()?.unwrap_or_default();
+    let unassigned: HashSet<_> = strings(&settings["projectless-thread-ids"]).collect();
+    let (mut index, native) = Projects::read(db, &settings)?;
     let threads = match identity.as_ref() {
-        Some(pair) => threads(db, &fields, pair)?,
+        Some(pair) => threads(
+            db,
+            &fields,
+            pair,
+            &index.local_assignments(&settings, &unassigned),
+        )?,
         None => Vec::new(),
     };
     let account = identity.as_ref().map(|pair| pair[0].as_str());
-    let mut settings = prefs.map(shared_sidebar).transpose()?.unwrap_or_default();
-    let unassigned: HashSet<_> = strings(&settings["projectless-thread-ids"]).collect();
-    let index = Projects::read(db, &settings, &threads, &unassigned)?;
+    if !native && index.projects.is_empty() {
+        for row in &threads {
+            if !unassigned.contains(row.chat.id.as_str()) {
+                index.add(&row.cwd, "", &row.cwd);
+            }
+        }
+    }
     let mut chats = Vec::with_capacity(threads.len());
     for thread in threads {
+        if thread.chat.project_only && !thread.chat.project_id.is_empty() {
+            let assigned =
+                settings["thread-project-assignments"][&thread.chat.id]["projectId"].as_str();
+            if index.by_key.get(&thread.chat.project_id)
+                != assigned.and_then(|id| index.by_key.get(id))
+            {
+                continue;
+            }
+        }
         let project = index.resolve(
             &thread,
             &settings["thread-project-assignments"],
@@ -1352,6 +1435,116 @@ mod tests {
         assert_eq!(data.chats[4].title, "显示名");
         assert_eq!(data.chats[4].id, ANCHOR);
         assert_eq!(data.chats[0].updated_at, 1700000005);
+        Ok(())
+    }
+
+    #[test]
+    fn removed_project_stays_out_of_the_desktop_roster() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        prefs.execute_batch(r#"PRAGMA query_only=OFF;
+            UPDATE settings SET value='{"oldB":{"id":"oldB","name":"Nested","rootPaths":["/example/a/b"]},
+                "oldC":{"id":"oldC","name":"Pinned","rootPaths":["/pinned"]}}' WHERE key='local-projects';
+            INSERT INTO settings VALUES('global','project-order','["oldB","oldC"]');"#)?;
+        let read = || load(&db, Some(&prefs), Some(ANCHOR));
+        let data = read()?;
+        assert_eq!(data.projects.iter().filter(|p| !p.id.is_empty()).count(), 2);
+        assert!(!data.projects.iter().any(|p| p.id == "/example/a"));
+        assert_eq!(data.chats.len(), 5);
+        assert!(data
+            .chats
+            .iter()
+            .find(|t| t.title == "sample 2")
+            .unwrap()
+            .project_id
+            .is_empty());
+        // When desktop metadata is incomplete, fall back to the index.
+        for order in [r#"["oldB"]"#, r#"["oldB","oldB"]"#, r#"["oldB",null]"#] {
+            prefs.execute(
+                "UPDATE settings SET value=? WHERE key='project-order'",
+                [order],
+            )?;
+            assert!(read()?.projects.iter().any(|p| p.id == "/example/a"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_project_chat_does_not_change_the_renderer_user() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        let id = "00000000-0000-4000-8000-000000000016";
+        prefs.execute_batch(
+            r#"PRAGMA query_only=OFF;
+            UPDATE settings SET scope='electron-owner-atoms:first' WHERE scope='target';
+            INSERT INTO settings VALUES('global','electron-renderer-content-owner','"first"');"#,
+        )?;
+        prefs.execute("INSERT INTO settings VALUES('electron-owner-atoms:first','client-thread-bindings-v1',?),
+            ('electron-owner-atoms:first','desktop-last-route-v1',?)",
+            [json!({"x":ANCHOR}).to_string(),json!(format!("/local/{id}")).to_string()])?;
+        prefs.execute(
+            "UPDATE settings SET value=? WHERE key='thread-project-assignments'",
+            [json!({(id):{"projectKind":"local","projectId":"A"}}).to_string()],
+        )?;
+        let data = load(&db, Some(&prefs), None)?;
+        assert_eq!(data.chats.len(), 6);
+        assert!(data.archive_member(id).is_none());
+        assert!(data.archive_member(ANCHOR).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_local_project_membership_is_scoped_and_read_only() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        let id = "00000000-0000-4000-8000-000000000016";
+        prefs.execute_batch("PRAGMA query_only=OFF;")?;
+        let assign = |kind: &str, project: &str| -> SqlResult<()> {
+            let mut assignments = json!({});
+            // Also assign an unrelated account, an unknown owner, archived,
+            // attached and spawned chats. None can bypass their own filters.
+            for n in [6, 7, 8, 10, 11, 15, 16] {
+                assignments[format!("00000000-0000-4000-8000-{n:012}")] =
+                    json!({"projectKind":kind, "projectId":project});
+            }
+            prefs.execute(
+                "UPDATE settings SET value=? WHERE key='thread-project-assignments'",
+                [assignments.to_string()],
+            )?;
+            Ok(())
+        };
+        let read = || load(&db, Some(&prefs), Some(ANCHOR));
+        for (kind, project) in [("remote", "B"), ("local", "missing"), ("", "B")] {
+            assign(kind, project)?;
+            assert_eq!(read()?.chats.len(), 5);
+        }
+        assign("local", "oldC")?;
+        let catalog = read()?;
+        assert_eq!(catalog.chats.len(), 6);
+        let chat = &catalog.chats[0];
+        assert_eq!(chat.id, id);
+        assert_eq!(chat.project_id, "/pinned");
+        assert!(chat.project_only && chat.history_id.is_none());
+        assert!(catalog.archive_member(id).is_none());
+        assert!(catalog.archive_member(ANCHOR).is_some());
+        assert!(load(&db, Some(&prefs), None)?.chats.is_empty());
+        prefs.execute(
+            "INSERT INTO settings VALUES('global','thread-project-membership-host-ids',?)",
+            [json!({(id): "remote"}).to_string()],
+        )?;
+        assert_eq!(read()?.chats.len(), 5);
+        prefs.execute(
+            "UPDATE settings SET value=? WHERE key='thread-project-membership-host-ids'",
+            [json!({(id): "local"}).to_string()],
+        )?;
+        assert_eq!(read()?.chats.len(), 6);
+        db.execute_batch(
+            "PRAGMA query_only=OFF; UPDATE threads SET project_id='A' WHERE title='sample 16';",
+        )?;
+        assert_eq!(read()?.chats.len(), 5);
+        db.execute_batch("UPDATE threads SET project_id=NULL WHERE title='sample 16';")?;
+        prefs.execute(
+            "UPDATE settings SET value=? WHERE key='projectless-thread-ids'",
+            [json!([id]).to_string()],
+        )?;
+        assert_eq!(read()?.chats.len(), 5);
         Ok(())
     }
 
