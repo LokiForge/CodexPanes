@@ -13,7 +13,8 @@ window_rect = ((120, 120), (600, 340))
 icon_locations = {app.name: (145, 173), "Applications": (455, 173)}
 icon_size = 112
 text_size = 14
-hide_extensions = [app.name]
+# Hiding the extension would write FinderInfo to the already signed bundle.
+# Leave the display of .app to the user's Finder preferences.
 arrange_by = None
 show_toolbar = False
 show_sidebar = False
