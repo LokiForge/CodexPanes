@@ -1,6 +1,6 @@
 [package]
 name = "codex-panes"
-version = "2.3.1"
+version = "2.3.3"
 edition = "2021"
 rust-version = "1.95"
 publish = false
@@ -21,6 +21,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 percent-encoding = "2"
 png = "0.18"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Registry",
@@ -33,6 +36,9 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 [build-dependencies]
 slint-build = "=1.19.1"
 cc = "1"
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 strip = true

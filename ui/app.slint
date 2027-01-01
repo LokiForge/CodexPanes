@@ -161,6 +161,7 @@ export component Panel inherits Window {
                     for chat in root.sessions : ChatRow {
                         item:chat; p:root.p; selected:root.active-id==chat.key;
                         archiving:root.archiving-id==chat.key;
+                        archive-pending:root.archiving-id!="";
                         archive=>{keys.focus();root.action("archive",chat.key);}
                         animate-running:!root.pause-indicators && !root.settings && !root.waiting-for-workspace && !root.project-mode;
                         open=>{keys.focus();root.action("chat",chat.key);}

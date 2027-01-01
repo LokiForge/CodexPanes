@@ -27,8 +27,8 @@ enum Update {
     Preferences(Theme, Option<f64>),
     Activity(u64, Option<HashSet<String>>),
     Catalog(Result<catalog::Catalog, String>),
-    ArchiveWaiting(String),
     Archived(String, Result<(), String>),
+    ArchivePathChanged,
 }
 
 struct Controller {
@@ -49,6 +49,10 @@ struct Controller {
     pending_settings: bool,
     pending_catalog: bool,
     discard_catalog: bool,
+    archive_click: Option<Instant>,
+    archive_worker: Option<std::thread::JoinHandle<()>>,
+    archive_checks: archive::ArchiveChecks,
+    next_archive_check: Instant,
     next_host: Instant,
     next_login_check: Instant,
     error: bool,
@@ -74,6 +78,10 @@ impl Controller {
             pending_settings: false,
             pending_catalog: false,
             discard_catalog: false,
+            archive_click: None,
+            archive_worker: None,
+            archive_checks: archive::ArchiveChecks::default(),
+            next_archive_check: Instant::now(),
             next_host: Instant::now(),
             next_login_check: Instant::now(),
             dirty: None,
@@ -104,12 +112,8 @@ impl Controller {
     fn poll(&mut self, ui: &Panel) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Update::ArchiveWaiting(id) => {
-                    if ui.get_archiving_id() == id.as_str() {
-                        ui.set_notice(
-                            "客户端仍占用会话。切换到其他会话后，分栏会等待释放并自动重试。".into(),
-                        );
-                    }
+                Update::ArchivePathChanged => {
+                    ui.set_notice("会话已归档，但原窗口又写入了旧路径，可能无法取消归档。".into());
                 }
                 Update::Archived(id, result) => {
                     if ui.get_archiving_id() != id.as_str() {
@@ -126,7 +130,10 @@ impl Controller {
                             self.state.draw(ui);
                             ui.set_notice("".into());
                         }
-                        Err(message) => ui.set_notice(message.into()),
+                        Err(message) => {
+                            self.archive_click = None;
+                            ui.set_notice(message.into());
+                        }
                     }
                     self.error = false;
                     // A catalog snapshot already in flight may predate the archive.
@@ -231,6 +238,18 @@ impl Controller {
     fn tick(&mut self, ui: &Panel) {
         self.poll(ui);
         let now = Instant::now();
+        if now >= self.next_archive_check {
+            self.next_archive_check = now + Duration::from_secs(2);
+            if self.archive_checks.pending() {
+                let checks = self.archive_checks.clone();
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    if checks.changed_path() {
+                        let _ = events.send(Update::ArchivePathChanged);
+                    }
+                });
+            }
+        }
         if self
             .dirty
             .is_some_and(|time| time.elapsed() >= Duration::from_millis(400))
@@ -349,31 +368,36 @@ impl Controller {
     }
 
     fn archive(&mut self, ui: &Panel, id: &str) {
-        if !ui.get_archiving_id().is_empty() {
-            ui.set_notice("正在归档，请稍候。".into());
+        // On fast completion the next row can slide under a double-click.
+        if !ui.get_archiving_id().is_empty()
+            || self
+                .archive_click
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+        {
             return;
         }
         let Some(target) = self.state.archive_target(id).cloned() else {
             return;
         };
         ui.set_notice("".into());
+        self.archive_click = Some(Instant::now());
         ui.set_archiving_id(id.into());
         // The offscreen checks deliver synthetic completion events. They
         // never start a service or touch the user's conversations.
         let Some(native) = &self.native else { return };
         let Some(cli) = native.archive_cli() else {
+            self.archive_click = None;
             ui.set_archiving_id("".into());
             ui.set_notice(archive::UNAVAILABLE.into());
             return;
         };
         let id = target.id.clone();
         let events = self.events.clone();
-        std::thread::spawn(move || {
-            let result = archive::run(&cli, target, || {
-                let _ = events.send(Update::ArchiveWaiting(id.clone()));
-            });
+        let checks = self.archive_checks.clone();
+        self.archive_worker = Some(std::thread::spawn(move || {
+            let result = archive::run(&cli, target, &checks);
             let _ = events.send(Update::Archived(id, result));
-        });
+        }));
     }
 
     fn action(&mut self, ui: &Panel, kind: &str, id: &str) {
@@ -625,7 +649,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ctrl.borrow_mut().tick(&u);
         }
     });
-    slint::run_event_loop()?;
+    let loop_result = slint::run_event_loop();
+    // A normal exit must not abandon a pending archive's rollback.
+    if let Some(worker) = app.borrow_mut().archive_worker.take() {
+        let _ = worker.join();
+    }
+    app.borrow().archive_checks.changed_path();
+    loop_result?;
     if !ready.get() {
         return Err("No native window handle after winit initialization".into());
     }
