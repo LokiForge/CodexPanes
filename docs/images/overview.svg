@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
-     width="1200" height="756" viewBox="0 0 1200 756" role="img" aria-labelledby="title desc">
+     width="756" height="756" viewBox="0 0 756 756" role="img" aria-labelledby="title desc">
   <title id="title">Codex Panes 功能总览</title>
-  <desc id="desc">左侧为分区与项目，中间为带项目名、时间和任务状态的会话列表，右侧为原生对话。项目分区支持折叠和换色，工具栏提供新建、搜索、设置和收起。会话行展示项目名、时间、运行、等待输入和归档。所有项目和对话均为示例。</desc>
+  <desc id="desc">左栏为项目与分区，右栏为会话列表。项目分区支持折叠和换色，工具栏提供新建、搜索、设置和收起。会话行展示项目名、时间、运行、等待输入和归档。所有项目和会话均为示例。</desc>
   <defs>
     <linearGradient id="paper" x2="0" y2="1">
       <stop stop-color="#edf3ff"/><stop offset=".56" stop-color="#f9fbff"/><stop offset="1" stop-color="#fff"/>
@@ -26,11 +26,6 @@
       .mint { fill:#6ad7c7 }
       .count { font-size:18px; text-anchor:end }
       .question { fill:#acd5ff; font-size:17px; font-weight:500; text-anchor:middle }
-
-
-
-
-
       .glyph { fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
     </style>
     <!-- Shapes shared with the Slint toolbar and macOS application icon. -->
@@ -52,28 +47,26 @@
 
     <g id="chat" class="glyph"><path d="M5 3.5h14q2 0 2 2v10q0 2-2 2H9L3 21V5.5q0-2 2-2Z"/></g>
     <g id="down" class="glyph"><path stroke-width="2.6" d="m5 9 7 7 7-7"/></g>
-
-
     <g id="wait"><rect width="89" height="31" rx="15.5" fill="#233448"/><text class="question" x="44.5" y="22">等待输入</text></g>
   </defs>
 
-  <rect width="1200" height="756" rx="26" fill="url(#paper)"/>
-  <use xlink:href="#logo" x="40" y="34"/>
-  <text class="word" x="122" y="80">Codex Panes</text>
-  <path d="M403 47v38" stroke="#bdcce5" stroke-width="2"/>
-  <text class="title" x="428" y="77">功能总览</text>
-  <text class="platform" x="1160" y="74" text-anchor="end">Windows x64　/　macOS · Apple 芯片</text>
+  <rect width="756" height="756" rx="26" fill="url(#paper)"/>
+  <use xlink:href="#logo" x="36" y="34"/>
+  <text class="word" x="118" y="80">Codex Panes</text>
+  <path d="M374 47v38" stroke="#bdcce5" stroke-width="2"/>
+  <text class="title" x="395" y="77">功能总览</text>
+  <text class="platform" x="720" y="59" text-anchor="end">Windows x64</text>
+  <text class="platform" x="720" y="87" text-anchor="end">macOS · Apple 芯片</text>
 
   <!-- Column labels are outside the mock window. -->
   <g transform="translate(37 151)">
     <text class="num">01</text><text class="label" x="37">项目与分区</text>
     <text class="num" x="256">02</text><text class="label" x="293">会话列表</text>
-    <text class="num" x="684">03</text><text class="label" x="721">原生对话</text>
-    <text class="platform" x="1126" text-anchor="end">界面示意 · 示例数据</text>
+    <text class="platform" x="683" text-anchor="end">界面示意 · 示例数据</text>
   </g>
 
-  <rect x="37" y="185" width="1126" height="542" rx="23" fill="#132942" opacity=".08"/>
-  <rect x="36" y="177" width="1128" height="542" rx="22" fill="#111"/>
+  <rect x="37" y="185" width="682" height="542" rx="23" fill="#132942" opacity=".08"/>
+  <rect x="36" y="177" width="684" height="542" rx="22" fill="#111"/>
   <path d="M292 177v542" stroke="#333" stroke-width="1.6"/>
   <!-- Project pane -->
   <g transform="translate(36 177)">
@@ -137,30 +130,5 @@
     <text x="31" y="468" class="ui">整理项目交付清单</text>
     <use xlink:href="#folder" transform="translate(31 483) scale(.86)" color="#92baff"/>
     <text class="muted" x="61" y="501">文档中心</text><text class="date" x="396" y="501">20:08</text>
-  </g>
-
-  <!-- Illustrative host window, outside the two panes -->
-  <g transform="translate(720 177)">
-    <path d="M0 0H422Q444 0 444 22V520Q444 542 422 542H0Z" fill="#1a1b1e"/>
-    <path d="M0 0v542M0 71h444" fill="none" stroke="#37393d" stroke-width="1.5"/>
-    <use xlink:href="#folder" x="26" y="24" color="#cfd3db"/>
-    <text class="ui bold" x="61" y="44">星图客户端</text>
-    <g fill="#bfc4cd"><circle cx="392" cy="36" r="2.4"/><circle cx="401" cy="36" r="2.4"/><circle cx="410" cy="36" r="2.4"/></g>
-    <rect x="80" y="105" width="335" height="62" rx="20" fill="#303238"/>
-    <text class="ui" x="101" y="144">切换页面时保留列表位置。</text>
-    <text class="ui" x="29" y="222">我会分别保存每个项目的滚动位置，</text>
-    <text class="ui" x="29" y="257">切换回来时恢复到上次浏览的地方。</text>
-    <rect x="29" y="289" width="386" height="83" rx="12" stroke="#40444b" fill="#212327"/>
-    <g class="glyph" color="#b7c1d0" transform="translate(45 309) scale(.95)">
-      <path d="M5 2h10l5 5v15H5zM14 2v6h6M9 13h7M9 17h5"/>
-    </g>
-    <text class="ui" x="81" y="328">ProjectList.tsx</text>
-    <text class="muted" x="81" y="354">已编辑</text>
-    <text x="310" y="336" class="mint">+12</text><text x="364" y="336" style="fill:#ffa590">−3</text>
-    <text class="muted" x="29" y="413">正在运行测试…</text>
-    <rect x="24" y="439" width="396" height="77" rx="22" fill="#26282d" stroke="#494b52"/>
-    <path d="M45 478h18m-9-9v18" stroke="#c2c5ca" stroke-width="2.3" stroke-linecap="round"/>
-    <text x="86" y="485" class="muted">补充说明</text>
-    <circle cx="381" cy="478" r="21" fill="#f0f2f5"/><rect x="373" y="470" width="16" height="16" rx="3" fill="#232428"/>
   </g>
 </svg>
