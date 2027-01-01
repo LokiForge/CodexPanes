@@ -145,15 +145,18 @@ fn open(path: &Path, timeout_ms: u64) -> SqlResult<Connection> {
 }
 
 // A desktop route is usable only when its scope and the thread's owner agree.
-fn last_workspace(db: &Connection, prefs: &Connection) -> SqlResult<Option<String>> {
+fn last_workspace(
+    db: &Connection,
+    prefs: &Connection,
+    active: Option<&str>,
+) -> SqlResult<Option<String>> {
     // Keep the statement open while reading the account's section metadata,
     // so both preferences come from one SQLite snapshot.
-    if !columns(prefs, "settings")?.contains("scope") {
-        return Ok(None);
-    }
-    let mut stmt = prefs
-        .prepare("SELECT scope, value FROM settings WHERE key='desktop-last-route-v1' LIMIT 2")?;
-    let mut rows = stmt.query([])?;
+    let mut stmt = prefs.prepare(
+        "SELECT scope, value FROM settings WHERE key='desktop-last-route-v1'
+         AND (?1 IS NULL OR scope=?1) LIMIT 2",
+    )?;
+    let mut rows = stmt.query([active])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
@@ -247,7 +250,11 @@ fn owner(
          WHERE length(trim(creator_account_id))>0 AND length(trim(creator_user_id))>0 LIMIT 2"
     };
     let mut stmt = db.prepare(sql)?;
-    let mut rows = stmt.query(params_from_iter(&args))?;
+    let rows = stmt.query(params_from_iter(&args))?;
+    unique_owner(rows)
+}
+
+fn unique_owner(mut rows: rusqlite::Rows<'_>) -> SqlResult<Option<Owner>> {
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
@@ -313,19 +320,102 @@ fn scoped_sections(prefs: &Connection, account: &str) -> SqlResult<Option<(Strin
     })
 }
 
-// A double-click or login launch has no CODEX_THREAD_ID. Re-check the desktop
-// on refresh, without inferring a chat owner from project names or pins.
+// An unsent composer has no desktop-last-route-v1. The renderer still has a
+// scoped map of client threads to local thread IDs. Resolve only the owner
+// pair here; the normal title query and archive checks keep their own filters.
+fn bound_owner(db: &Connection, prefs: &Connection, scope: &str) -> SqlResult<Option<Owner>> {
+    let mut stmt = prefs.prepare(
+        "SELECT value FROM settings WHERE scope=? AND key='client-thread-bindings-v1' LIMIT 2",
+    )?;
+    let mut rows = stmt.query([scope])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let Some(Value::Object(bindings)) = row
+        .get_ref(0)?
+        .as_str()
+        .ok()
+        .and_then(|s| serde_json::from_str(s).ok())
+    else {
+        return Ok(None);
+    };
+    if rows.next()?.is_some() {
+        return Ok(None);
+    }
+    let ids: Vec<_> = bindings
+        .values()
+        .filter_map(Value::as_str)
+        .filter_map(valid_id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    // Use one parameter even for large workspaces. Old bindings may outlive
+    // their threads; multiple distinct accounts or users are ambiguous.
+    let mut query = db.prepare(
+        "SELECT DISTINCT creator_account_id, creator_user_id FROM threads
+         WHERE id IN (SELECT value FROM json_each(?1))
+           AND length(trim(creator_account_id))>0 AND length(trim(creator_user_id))>0 LIMIT 2",
+    )?;
+    let rows = query.query([serde_json::json!(ids).to_string()])?;
+    let Some(pair) = unique_owner(rows)? else {
+        return Ok(None);
+    };
+    let configs = section_configs(prefs)?;
+    if configs.iter().any(|(_, s, _)| s == scope)
+        && !configs
+            .iter()
+            .any(|(id, s, _)| s == scope && id == &pair[0])
+    {
+        return Ok(None);
+    }
+    Ok(Some(pair))
+}
+
+// Re-read the native scope on every refresh, including during a draft. Never
+// fall back to a different launch thread when the renderer has an active owner.
 fn workspace_owner(
     db: &Connection,
     fields: &HashSet<String>,
     prefs: Option<&Connection>,
     thread: Option<&str>,
 ) -> SqlResult<Option<Owner>> {
-    let route = match prefs {
-        Some(p) => last_workspace(db, p)?,
-        None => None,
+    let Some(prefs) = prefs else {
+        return owner(db, fields, thread);
     };
-    owner(db, fields, route.as_deref().or(thread))
+    if !columns(prefs, "settings")?.contains("scope") {
+        return owner(db, fields, thread);
+    }
+    let mut stmt = prefs.prepare(
+        "SELECT value FROM settings WHERE scope='global' AND key='electron-renderer-content-owner' LIMIT 2",
+    )?;
+    let mut rows = stmt.query([])?;
+    let Some(row) = rows.next()? else {
+        // Legacy desktops have no renderer marker.
+        let route = last_workspace(db, prefs, None)?;
+        return owner(db, fields, route.as_deref().or(thread));
+    };
+    let Some(token) = row
+        .get_ref(0)?
+        .as_str()
+        .ok()
+        .and_then(|s| serde_json::from_str::<String>(s).ok())
+    else {
+        return Ok(None);
+    };
+    if token.trim().is_empty()
+        || token.contains('\0')
+        || rows.next()?.is_some()
+        || !fields.contains("creator_account_id")
+        || !fields.contains("creator_user_id")
+    {
+        return Ok(None);
+    }
+    let scope = format!("electron-owner-atoms:{token}");
+    if let Some(id) = last_workspace(db, prefs, Some(&scope))? {
+        return owner(db, fields, Some(&id));
+    }
+    bound_owner(db, prefs, &scope)
 }
 
 pub fn sidebar_width() -> Option<f64> {
@@ -1077,12 +1167,115 @@ mod tests {
     }
 
     #[test]
+    fn unsent_new_chat_keeps_the_active_workspace_until_the_next_route() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        let second = "00000000-0000-4000-8000-000000000006";
+        prefs.execute_batch(
+            r#"PRAGMA query_only=OFF;
+            UPDATE settings SET scope='electron-owner-atoms:first' WHERE scope='target';
+            UPDATE settings SET scope='electron-owner-atoms:second' WHERE scope='other';
+            INSERT INTO settings VALUES('global','electron-renderer-content-owner','"first"');"#,
+        )?;
+        for (scope, id) in [("first", ANCHOR), ("second", second)] {
+            prefs.execute(
+                "INSERT INTO settings VALUES(?, 'client-thread-bindings-v1', ?)",
+                [
+                    format!("electron-owner-atoms:{scope}"),
+                    json!({"client":id}).to_string(),
+                ],
+            )?;
+        }
+        prefs.execute(
+            "INSERT INTO settings VALUES('electron-owner-atoms:first','desktop-last-route-v1',?)",
+            [json!({"route":format!("/local/{ANCHOR}")}).to_string()],
+        )?;
+        let before = load(&db, Some(&prefs), None)?;
+        assert_eq!(before.chats.len(), 5);
+        // The native composer removes the last route until the first message.
+        prefs.execute("DELETE FROM settings WHERE key='desktop-last-route-v1'", [])?;
+        for _ in 0..3 {
+            let draft = load(&db, Some(&prefs), None)?;
+            assert!(!draft.waiting_for_workspace);
+            assert_eq!(draft, before);
+            assert!(draft.archive_member(second).is_none());
+        }
+        // Keep reading the live index, not a frozen copy of the previous list.
+        db.execute_batch(
+            "PRAGMA query_only=OFF; UPDATE threads SET name='Updated' WHERE title='sample 1';",
+        )?;
+        let refreshed = load(&db, Some(&prefs), Some(second))?;
+        assert_eq!(refreshed.archive_member(ANCHOR).unwrap().title, "Updated");
+        // An inactive renderer can still have a saved route from before a switch.
+        prefs.execute(
+            "INSERT INTO settings VALUES('electron-owner-atoms:first','desktop-last-route-v1',?)",
+            [json!(format!("/local/{ANCHOR}")).to_string()],
+        )?;
+        prefs.execute_batch(
+            r#"UPDATE settings SET value='"second"' WHERE key='electron-renderer-content-owner';"#,
+        )?;
+        let switched = load(&db, Some(&prefs), Some(ANCHOR))?;
+        assert_eq!(switched.chats.len(), 1);
+        assert_eq!(switched.chats[0].id, second);
+        assert!(switched.archive_member(ANCHOR).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn draft_never_inherits_an_unverified_or_mixed_owner() -> SqlResult<()> {
+        let (db, prefs) = fixture()?;
+        prefs.execute_batch(
+            r#"PRAGMA query_only=OFF;
+            UPDATE settings SET scope='electron-owner-atoms:first' WHERE scope='target';
+            INSERT INTO settings VALUES('global','electron-renderer-content-owner','"first"'),
+                ('electron-owner-atoms:first','client-thread-bindings-v1','{}');"#,
+        )?;
+        let other_account = "00000000-0000-4000-8000-000000000006";
+        let same_account_other_user = "00000000-0000-4000-8000-000000000016";
+        let check_hidden = || -> SqlResult<()> {
+            let data = load(&db, Some(&prefs), Some(ANCHOR))?;
+            assert!(data.waiting_for_workspace && data.chats.is_empty());
+            assert!(data.archive_member(ANCHOR).is_none());
+            Ok(())
+        };
+        for bindings in [
+            "{}".to_string(),
+            "{malformed".to_string(),
+            json!({"x":"not-a-thread"}).to_string(),
+            json!({"x":other_account}).to_string(),
+            json!({"x":ANCHOR,"y":other_account}).to_string(),
+            json!({"x":ANCHOR,"y":same_account_other_user}).to_string(),
+        ] {
+            prefs.execute(
+                "UPDATE settings SET value=? WHERE key='client-thread-bindings-v1'",
+                [bindings],
+            )?;
+            check_hidden()?;
+        }
+        prefs.execute(
+            "UPDATE settings SET value=? WHERE key='client-thread-bindings-v1'",
+            [json!({"x": ANCHOR}).to_string()],
+        )?;
+        for marker in ["null", "{}", r#""""#, r#""missing""#] {
+            prefs.execute(
+                "UPDATE settings SET value=? WHERE key='electron-renderer-content-owner'",
+                [marker],
+            )?;
+            check_hidden()?;
+        }
+        prefs.execute_batch(
+            r#"INSERT INTO settings VALUES('global','electron-renderer-content-owner','"first"');"#,
+        )?;
+        check_hidden()?;
+        Ok(())
+    }
+
+    #[test]
     fn desktop_route_selects_only_the_matching_workspace() -> SqlResult<()> {
         let (db, _) = fixture()?;
         let route = format!("/local/{ANCHOR}");
         for saved in [json!(route), json!({"route": route, "row": 4})] {
             let prefs = routes(&[("target", saved)])?;
-            let id = last_workspace(&db, &prefs)?;
+            let id = last_workspace(&db, &prefs, None)?;
             assert_eq!(id.as_deref(), Some(ANCHOR));
             let data = load(&db, Some(&prefs), None)?;
             assert!(!data.waiting_for_workspace);
@@ -1094,12 +1287,12 @@ mod tests {
     #[test]
     fn ambiguous_or_unverified_routes_never_choose_an_account() -> SqlResult<()> {
         let (db, prefs) = fixture()?;
-        assert!(last_workspace(&db, &prefs)?.is_none());
+        assert!(last_workspace(&db, &prefs, None)?.is_none());
         let route = json!(format!("/local/{ANCHOR}"));
         let duplicate = routes(&[("target", route.clone()), ("other", route.clone())])?;
-        assert!(last_workspace(&db, &duplicate)?.is_none());
+        assert!(last_workspace(&db, &duplicate, None)?.is_none());
         let mismatch = routes(&[("other", route)])?;
-        assert!(last_workspace(&db, &mismatch)?.is_none());
+        assert!(last_workspace(&db, &mismatch, None)?.is_none());
         for saved in [
             json!(format!("/local/{ANCHOR}?extra")),
             json!(format!("/cloud/{ANCHOR}")),
@@ -1109,7 +1302,7 @@ mod tests {
             json!("/local/not-an-id"),
             Value::Null,
         ] {
-            assert!(last_workspace(&db, &routes(&[("target", saved)])?)?.is_none());
+            assert!(last_workspace(&db, &routes(&[("target", saved)])?, None)?.is_none());
         }
         Ok(())
     }
@@ -1125,7 +1318,7 @@ mod tests {
         }
         db.execute_batch("PRAGMA query_only=ON")?;
         let prefs = routes(&[("target", json!(format!("/local/{ANCHOR}")))])?;
-        assert!(last_workspace(&db, &prefs)?.is_none());
+        assert!(last_workspace(&db, &prefs, None)?.is_none());
         assert!(owner(&db, &columns(&db, "threads")?, Some(""))?.is_none());
         Ok(())
     }

@@ -1057,6 +1057,27 @@ fn exercise(output: &Path) -> Check {
             && ui.get_filter_title() == studio.label,
         "new button on another project row",
     )?;
+    // Stay on the unsent composer through several directory refreshes.
+    // A user can leave the draft by choosing an existing chat at any time.
+    let mut draft_catalog = app.borrow().state.catalog.clone();
+    for _ in 0..3 {
+        draft_catalog.chats[0].updated_at += 1;
+        events.send(crate::Update::Catalog(Ok(draft_catalog.clone())))?;
+        app.borrow_mut().poll(&ui);
+        require(
+            !ui.get_waiting_for_workspace()
+                && ui.get_active_id().is_empty()
+                && ui.get_filter_title() == studio.label
+                && ui.get_sessions().row_count() == 8,
+            "unsent draft lost the existing session list",
+        )?;
+    }
+    let existing = ui.get_sessions().row_data(0).ok_or("draft session list")?;
+    action("chat", &existing.key);
+    require(
+        ui.get_active_id() == existing.key,
+        "cannot leave an unsent draft",
+    )?;
     click(&window, 76., 107.);
     require(
         ui.get_filter_title() == first.project,
