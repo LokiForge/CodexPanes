@@ -144,7 +144,6 @@ impl Controller {
         if ui.get_update_busy() || self.native.is_none() {
             return;
         }
-        self.ready_update = None;
         self.next_release_check = Instant::now() + Duration::from_secs(24 * 60 * 60);
         ui.set_update_busy(true);
         ui.set_update_status("正在检查更新…".into());
@@ -193,11 +192,6 @@ impl Controller {
         if ui.get_update_busy() {
             return;
         }
-        if self.ready_update.is_some() {
-            ui.set_update_busy(true);
-            self.finish_update(ui, true);
-            return;
-        }
         let (Some(native), Some(release)) = (&self.native, &self.release) else {
             return;
         };
@@ -219,7 +213,7 @@ impl Controller {
             ui.set_update_status("无法打开浏览器，请从 GitHub 发布页下载。".into());
         }
     }
-    fn finish_update(&mut self, ui: &Panel, confirmed: bool) {
+    fn finish_update(&mut self, ui: &Panel) {
         if self.ready_update.is_none() || !ui.get_update_busy() {
             return;
         }
@@ -232,16 +226,9 @@ impl Controller {
             ui.set_update_status("下载完成，归档结束后重启分栏。".into());
             return;
         }
-        if !confirmed && !self.archive_checks.safe_to_restart() {
-            ui.set_update_busy(false);
-            ui.set_update_status("原窗口仍持有归档会话。重启会结束归档路径校正。".into());
-            ui.set_update_label("仍要更新并重启".into());
-            return;
-        }
         let Some(package) = self.ready_update.take() else {
             return;
         };
-        ui.set_update_label("更新并重启".into());
         if self.dirty.is_some() {
             if self.state.prefs.save().is_err() {
                 ui.set_update_busy(false);
@@ -434,7 +421,7 @@ impl Controller {
     }
     fn tick(&mut self, ui: &Panel) {
         self.poll(ui);
-        self.finish_update(ui, false);
+        self.finish_update(ui);
         if self.restarting {
             return;
         }
