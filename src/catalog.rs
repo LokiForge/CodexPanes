@@ -74,6 +74,10 @@ pub(crate) fn archive_targets(target: &Chat) -> Result<Vec<Uuid>, &'static str> 
 }
 
 impl Catalog {
+    pub fn project(&self, id: &str) -> Option<&Project> {
+        self.projects.iter().find(|p| !id.is_empty() && p.id == id)
+    }
+
     pub(crate) fn owned_chat(&self, id: &str) -> Option<&Chat> {
         if self.waiting_for_workspace {
             return None;
@@ -752,7 +756,7 @@ fn folder(raw: &str) -> Option<String> {
     Some(if unix { path } else { path.replace('/', "\\") })
 }
 
-fn path_key(path: &str) -> String {
+pub(crate) fn path_key(path: &str) -> String {
     if path.starts_with('/') {
         path.to_owned()
     } else {

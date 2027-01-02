@@ -19,6 +19,31 @@ component WaitingBadge inherits Rectangle {
     }
 }
 
+component RowAction inherits TouchArea {
+    in property <Palette> p;
+    in property <string> kind;
+    in property <bool> show-icon;
+    in property <bool> busy;
+    callback triggered();
+    width:clamp(26px*p.scale,22px,30px); height:self.width;
+    enabled:self.visible;
+    mouse-cursor:busy ? default : pointer;
+    accessible-role:button;
+    accessible-action-default=>{if root.visible && !root.busy {root.triggered();}}
+    clicked=>{if !root.busy {root.triggered();}}
+    if root.show-icon: Rectangle {
+        border-radius:6px;
+        opacity:root.busy ? 0.38 : 1;
+        background:root.pressed ? root.p.ink.with-alpha(0.16)
+            : root.has-hover ? root.p.ink.with-alpha(0.09) : transparent;
+        Icon {
+            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+            width:clamp(16px*root.p.scale,14px,18px); height:self.width;
+            kind:root.kind; ink:root.has-hover ? root.p.ink : root.p.sub;
+        }
+    }
+}
+
 export component ProjectRow inherits Rectangle {
     in property <Palette> p;
     in property <Entry> item;
@@ -69,11 +94,12 @@ export component ProjectRow inherits Rectangle {
             x: 7px + root.indent; width:max(0px,parent.width - self.x - 7px);
             y:1px; height:parent.height - 2px; border-radius:8px;
             background:hot?root.p.hover:transparent;
-            property <bool> hot: click-area.has-hover || edit-area.has-hover;
+            property <bool> hot: click-area.has-hover || edit-area.has-hover || rename-area.has-hover;
             property <bool> show-edit:hot;
             property <bool> compact-badge:self.width < title.x + natural.preferred-width + root.waiting-width + 13px;
             property <length> badge-width:compact-badge ? 20px : root.waiting-width;
-            property <length> title-inset:root.item.waiting ? badge-width + 9px : show-edit ? 27px : 6px;
+            property <length> title-inset:show-edit ? edit-area.width + (rename-area.visible ? rename-area.width : 0px) + 2px
+                : root.item.waiting ? badge-width + 9px : 6px;
             if !root.item.grouped:Icon {x:6px; y:(parent.height - self.height)/2; width:16px; height:16px; kind:"bubble";ink:root.p.muted;}
             natural := Text { visible:false; text:root.item.label; font-size:title.font-size; }
             if root.item.waiting && !body.show-edit: WaitingBadge {
@@ -95,6 +121,18 @@ export component ProjectRow inherits Rectangle {
                 mouse-cursor:pointer; accessible-role:button; accessible-label:root.item.label;
                 accessible-description:root.item.waiting?"有会话等待输入":"";
                 clicked=>{root.act("project",root.item.key);}
+                pointer-event(e)=>{
+                    if root.item.key!="" && e.kind==PointerEventKind.down && e.button==PointerEventButton.right {
+                        root.act("rename-project",root.item.key);
+                    }
+                }
+            }
+            rename-area := RowAction {
+                visible:root.item.key!=""; show-icon:body.show-edit;
+                x:edit-area.x - self.width; y:(parent.height - self.height)/2;
+                p:root.p; kind:"rename";
+                accessible-label:"重命名项目「"+root.item.label+"」";
+                triggered=>{root.act("rename-project",root.item.key);}
             }
             edit-area := TouchArea {
                 x:parent.width - self.width; width:26px; mouse-cursor:pointer;
@@ -129,31 +167,6 @@ component RunningArc inherits Rectangle {
             radius-x:10; radius-y:10; sweep:true; large-arc:true;
             x:12 + 10 * cos(root.phase + 240deg);
             y:12 + 10 * sin(root.phase + 240deg);
-        }
-    }
-}
-
-component ChatAction inherits TouchArea {
-    in property <Palette> p;
-    in property <string> kind;
-    in property <bool> show-icon;
-    in property <bool> busy;
-    callback triggered();
-    width:clamp(26px*p.scale,22px,30px); height:self.width;
-    enabled:self.visible;
-    mouse-cursor:busy ? default : pointer;
-    accessible-role:button;
-    accessible-action-default=>{if root.visible && !root.busy {root.triggered();}}
-    clicked=>{if !root.busy {root.triggered();}}
-    if root.show-icon: Rectangle {
-        border-radius:6px;
-        opacity:root.busy ? 0.38 : 1;
-        background:root.pressed ? root.p.ink.with-alpha(0.16)
-            : root.has-hover ? root.p.ink.with-alpha(0.09) : transparent;
-        Icon {
-            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
-            width:clamp(16px*root.p.scale,14px,18px); height:self.width;
-            kind:root.kind; ink:root.has-hover ? root.p.ink : root.p.sub;
         }
     }
 }
@@ -243,14 +256,14 @@ export component ChatRow inherits Rectangle {
         }
         // Keep the hit target above the row even when entering from the right.
         // Only the glyph depends on hover, so the first click never falls through.
-        rename-area := ChatAction {
+        rename-area := RowAction {
             visible:archive-area.visible; show-icon:row.show-actions;
             p:root.p; kind:"rename"; busy:root.archive-pending;
             x:archive-area.x - self.width - 3px; y:archive-area.y;
             accessible-label:"重命名会话「"+root.item.title+"」";
             triggered=>{root.rename();}
         }
-        archive-area := ChatAction {
+        archive-area := RowAction {
             visible:!row.pending && !root.item.project-only; show-icon:row.show-actions;
             p:root.p; kind:"archive"; busy:root.archive-pending;
             x:parent.width - self.width - 6px;

@@ -35,6 +35,22 @@ enum Update {
     Restarted(Result<(), &'static str>),
 }
 
+enum RenameTarget {
+    Chat(catalog::Chat),
+    Project { id: String, original: String },
+}
+
+impl RenameTarget {
+    fn is_stale(&self, catalog: &catalog::Catalog) -> bool {
+        match self {
+            Self::Chat(chat) => catalog.owned_chat(&chat.id).is_none(),
+            Self::Project { id, original } => {
+                catalog.project(id).is_none_or(|p| p.name != *original)
+            }
+        }
+    }
+}
+
 struct Controller {
     state: State,
     native: Option<Native>,
@@ -54,7 +70,7 @@ struct Controller {
     pending_catalog: bool,
     discard_catalog: bool,
     archive_click: Option<Instant>,
-    rename_target: Option<catalog::Chat>,
+    rename_target: Option<RenameTarget>,
     chat_worker: Option<std::thread::JoinHandle<()>>,
     archive_checks: archive::ArchiveChecks,
     next_archive_check: Instant,
@@ -273,7 +289,7 @@ impl Controller {
                 }
                 Update::Renamed(name, result) => {
                     ui.set_rename_saving(false);
-                    let Some(target) = &self.rename_target else {
+                    let Some(RenameTarget::Chat(target)) = &self.rename_target else {
                         continue;
                     };
                     match result {
@@ -370,9 +386,11 @@ impl Controller {
                                 self.state.today = today;
                                 let old_auto = self.state.prefs.auto_colors.clone();
                                 self.state.apply_catalog(data);
-                                if self.rename_target.as_ref().is_some_and(|target| {
-                                    self.state.catalog.owned_chat(&target.id).is_none()
-                                }) {
+                                if self
+                                    .rename_target
+                                    .as_ref()
+                                    .is_some_and(|target| target.is_stale(&self.state.catalog))
+                                {
                                     self.close_rename(ui);
                                 }
                                 self.catalog_revision = self.catalog_revision.wrapping_add(1);
@@ -575,19 +593,38 @@ impl Controller {
         }
     }
 
-    fn begin_rename(&mut self, ui: &Panel, id: &str) {
+    fn begin_rename(&mut self, ui: &Panel, id: &str, project: bool) {
         if !ui.get_archiving_id().is_empty() || self.rename_target.is_some() {
             return;
         }
-        let Some(chat) = self.state.catalog.owned_chat(id) else {
-            return;
+        let (target, title, original) = if project {
+            let Some(p) = self.state.catalog.project(id) else {
+                return;
+            };
+            (
+                RenameTarget::Project {
+                    id: id.into(),
+                    original: p.name.clone(),
+                },
+                p.display_name(&self.state.prefs),
+                p.name.as_str(),
+            )
+        } else {
+            let Some(chat) = self.state.catalog.owned_chat(id) else {
+                return;
+            };
+            (RenameTarget::Chat(chat.clone()), chat.title.as_str(), "")
         };
-        self.rename_target = Some(chat.clone());
+        self.rename_target = Some(target);
         #[cfg(windows)]
         if let Some(native) = &self.native {
             native.focus_editor();
         }
-        ui.invoke_begin_rename(chat.title.replace(['\r', '\n'], " ").into());
+        ui.invoke_begin_rename(
+            title.replace(['\r', '\n'], " ").into(),
+            project,
+            original.into(),
+        );
     }
 
     fn close_rename(&mut self, ui: &Panel) {
@@ -610,6 +647,24 @@ impl Controller {
             ui.set_rename_error("请输入有效的单行名称。".into());
             return;
         }
+        let target = match target {
+            RenameTarget::Project { id, original } => {
+                let key = catalog::path_key(id);
+                let names = &mut self.state.prefs.project_names;
+                if name == original {
+                    names.remove(&key);
+                } else {
+                    names.insert(key, name.into());
+                }
+                self.modified();
+                self.flush(ui);
+                self.close_rename(ui);
+                self.state.projects(ui);
+                self.state.conversations(ui);
+                return;
+            }
+            RenameTarget::Chat(chat) => chat,
+        };
         if name == target.title.replace(['\r', '\n'], " ") {
             self.close_rename(ui);
             return;
@@ -672,7 +727,7 @@ impl Controller {
             "check-update" => self.check_release(ui),
             "install-update" => self.install_release(ui),
             "archive" => self.archive(ui, id),
-            "rename" => self.begin_rename(ui, id),
+            "rename" | "rename-project" => self.begin_rename(ui, id, kind == "rename-project"),
             "save-rename" => self.save_rename(ui, id),
             "cancel-rename" => self.close_rename(ui),
             "palette" => {

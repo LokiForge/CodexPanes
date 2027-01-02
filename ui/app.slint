@@ -24,6 +24,8 @@ export component Panel inherits Window {
     in property <bool> rename-saving;
     in property <string> rename-error;
     out property <bool> renaming;
+    private property <bool> renaming-project;
+    private property <string> original-name;
     in property <string> picker-name;
     in property <string> notice;
     in property <bool> waiting-for-workspace;
@@ -58,7 +60,9 @@ export component Panel inherits Window {
     private property <length> tool-space: root.tight ? 112px : 148px;
     callback action(string,string);
     callback resize-pane(float);
-    public function begin-rename(title:string) {
+    public function begin-rename(title:string, project:bool, original:string) {
+        root.renaming-project=project;
+        root.original-name=original;
         root.renaming=true;
         name-input.text=title;
         name-input.focus();
@@ -293,14 +297,23 @@ export component Panel inherits Window {
             TouchArea { clicked=>{root.back();} }
             Rectangle {
                 width:min(360px,parent.width - 16px);
-                height:130px + error.height;
+                height:130px + error.height + hint.height;
                 background:root.p.bg; border-radius:12px;
                 border-width:1px; border-color:root.p.soft;
                 TouchArea {}
                 Text {
                     x:14px; y:12px; height:22px; width:parent.width - 28px;
-                    text:"重命名会话"; color:root.p.ink; font-size:14px; font-weight:600;
+                    text:root.renaming-project?"重命名项目":"重命名会话"; color:root.p.ink; font-size:14px; font-weight:600;
                     vertical-alignment:center;
+                }
+                if root.renaming-project && name-input.text!=root.original-name: Action {
+                    x:parent.width - 78px; y:8px; width:68px; height:30px;
+                    p:root.p; caption:"恢复原名"; label:self.caption;
+                    triggered=>{
+                        name-input.text=root.original-name;
+                        name-input.focus();
+                        name-input.select-all();
+                    }
                 }
                 Rectangle {
                     x:12px; y:43px; width:parent.width - 24px; height:34px;
@@ -310,13 +323,19 @@ export component Panel inherits Window {
                         x:9px; width:parent.width - 18px; height:parent.height;
                         single-line:true; vertical-alignment:center; font-size:14px;
                         color:root.p.ink; read-only:root.rename-saving;
-                        accessible-label:"会话名称";
+                        accessible-label:root.renaming-project?"项目名称":"会话名称";
                         selection-background-color:root.p.accent; selection-foreground-color:root.p.on-accent;
                         accepted=>{root.action("save-rename",self.text);}
                     }
                 }
-                error := Text {
+                hint := Text {
                     x:14px; y:80px; width:parent.width - 28px;
+                    height:root.renaming-project?22px:0px; visible:root.renaming-project;
+                    text:"仅在本机分栏中显示"; color:root.p.sub; font-size:12px;
+                    vertical-alignment:center;
+                }
+                error := Text {
+                    x:14px; y:80px + hint.height; width:parent.width - 28px;
                     height:root.rename-error==""?0px:self.preferred-height + 6px;
                     text:root.rename-error; color:root.p.sub; wrap:word-wrap; font-size:12px;
                     vertical-alignment:center;

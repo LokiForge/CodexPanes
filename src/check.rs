@@ -127,6 +127,10 @@ fn sample() -> Result<State, Box<dyn Error>> {
 }
 
 fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
+    pointer_click(window, x, y, PointerEventButton::Left);
+}
+
+fn pointer_click(window: &MinimalSoftwareWindow, x: f32, y: f32, button: PointerEventButton) {
     platform::update_timers_and_animations();
     let size = window.size();
     let mut frame = SharedPixelBuffer::<Rgb8Pixel>::new(size.width, size.height);
@@ -137,7 +141,6 @@ fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
         });
     }
     let position = LogicalPosition::new(x, y);
-    let button = PointerEventButton::Left;
     window.dispatch_event(WindowEvent::PointerMoved { position });
     window.dispatch_event(WindowEvent::PointerPressed { position, button });
     window.dispatch_event(WindowEvent::PointerReleased { position, button });
@@ -646,6 +649,56 @@ fn exercise(output: &Path) -> Check {
         "project filter changed the row background, font or rail",
     )?;
     preview(&window, output, "project.png")?;
+    let active = ui.get_active_id();
+    let original = app.borrow().state.catalog.clone();
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(139., 215.),
+    });
+    preview(&window, output, "project-hover.png")?;
+    click(&window, 139., 215.);
+    require(ui.get_renaming(), "project rename button")?;
+    key(&window, "春");
+    key(&window, "季");
+    key(&window, Key::Return);
+    require(
+        !ui.get_renaming()
+            && ui.get_active_id() == active
+            && ui.get_filter_title() == "春季"
+            && ui
+                .get_folders()
+                .iter()
+                .any(|row| row.key == project.key && row.label == "春季")
+            && ui.get_sessions().row_count() == 2
+            && ui.get_sessions().iter().all(|row| row.project == "春季")
+            && app.borrow().state.catalog == original,
+        "project rename changed the underlying catalog or missed a label",
+    )?;
+    {
+        let mut c = app.borrow_mut();
+        c.state.apply_catalog(original);
+        c.state.draw(&ui);
+    }
+    ui.invoke_search();
+    for query in ["春季", project.label.as_str()] {
+        ui.set_query(query.into());
+        action("search", query);
+        require(
+            ui.get_sessions().row_count() == 2,
+            "project search after refresh",
+        )?;
+    }
+    ui.invoke_back();
+    pointer_click(&window, 78., 215., PointerEventButton::Right);
+    require(ui.get_renaming(), "right click project rename")?;
+    preview(&window, output, "project-rename.png")?;
+    click(&window, 375., 305.);
+    key(&window, Key::Return);
+    require(
+        !ui.get_renaming()
+            && ui.get_filter_title() == project.label
+            && app.borrow().state.prefs.project_names.is_empty(),
+        "restore original project name",
+    )?;
     ui.invoke_search();
     ui.set_query("邀请页".into());
     action("search", "邀请页");
@@ -950,6 +1003,19 @@ fn exercise(output: &Path) -> Check {
         "show projects in narrow layout",
     )?;
     preview(&window, output, "narrow-projects.png")?;
+    click(&window, 250., 215.);
+    require(ui.get_renaming(), "narrow project rename")?;
+    key(&window, " ");
+    key(&window, Key::Return);
+    require(
+        !ui.get_rename_error().is_empty(),
+        "blank project name accepted",
+    )?;
+    key(&window, Key::Escape);
+    require(
+        !ui.get_renaming() && ui.get_showing_projects(),
+        "cancel project rename",
+    )?;
     let narrow_rows = project_pixels(&window, &ui)?;
     for (y, label, count) in [(178., &studio.label, 8), (215., &project.label, 2)] {
         click(&window, 78., y);
@@ -997,6 +1063,8 @@ fn exercise(output: &Path) -> Check {
     let original = app.borrow().state.catalog.clone();
     let long_name = "非常长的中文项目名称 / Project 2027";
     action("project", &project.key);
+    action("rename-project", &project.key);
+    require(ui.get_renaming(), "start rename before catalog refresh")?;
     {
         let mut changed = original.clone();
         changed
@@ -1005,22 +1073,27 @@ fn exercise(output: &Path) -> Check {
             .find(|p| p.id == project.key.as_str())
             .unwrap()
             .name = long_name.into();
-        let mut controller = app.borrow_mut();
-        controller.state.apply_catalog(changed);
-        controller.state.draw(&ui);
+        events.send(crate::Update::Catalog(Ok(changed)))?;
+        app.borrow_mut().poll(&ui);
     }
+    require(
+        !ui.get_renaming(),
+        "native name changed during project rename",
+    )?;
     resize(210, 480);
     require(ui.get_filter_title() == long_name, "renamed project label")?;
     preview(&window, output, "narrow-long.png")?;
     click(&window, 139., 26.);
     require(ui.get_searching(), "long label blocks search")?;
     ui.invoke_back();
+    action("rename-project", &project.key);
+    require(ui.get_renaming(), "start rename before project removal")?;
+    events.send(crate::Update::Catalog(Ok(Catalog::default())))?;
     {
         let mut controller = app.borrow_mut();
-        controller.state.apply_catalog(Catalog::default());
-        controller.state.draw(&ui);
+        controller.poll(&ui);
         require(
-            !ui.get_filtered() && ui.get_filter_title() == "全部",
+            !ui.get_renaming() && !ui.get_filtered() && ui.get_filter_title() == "全部",
             "removed project filter",
         )?;
         controller.state.apply_catalog(original);
@@ -1208,6 +1281,8 @@ fn exercise(output: &Path) -> Check {
         c.state.draw(&ui);
     }
     action("project", &dir);
+    action("rename-project", "");
+    require(!ui.get_renaming(), "projectless row can be renamed")?;
     let routed = Rc::new(std::cell::Cell::new(false));
     let observed = routed.clone();
     ui.on_action(move |kind, id| observed.set(kind == "new-standalone" && id.is_empty()));
@@ -1257,10 +1332,11 @@ pub fn run(output: &Path) -> Result<(), Box<dyn Error>> {
                 "Activity, question and project indicators, motion, completion, scope isolation and newest-first order passed\n",
                 "Filter titles, passive chat header, unchanged project styling and All reset passed\n",
                 "New chat toolbar, standalone and project row actions in wide and narrow views passed\n",
+                "Project rename, search, refresh, cancel and original name restoration passed\n",
                 "Idle and running one-click archive, duplicate guard, failure and success passed\n",
                 "Rename, blank input, cancellation, search and active conversation passed\n",
                 "Update badge, version and release actions passed offline\n",
-                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, twenty-nine PNG previews\n"
+                "Expanded 480x716, narrow 296x620 and 210x480, compact 38x58, thirty-one PNG previews\n"
             ))?;
             Ok(())
         }

@@ -10,6 +10,7 @@ use std::{
 #[serde(default, rename_all = "PascalCase")]
 pub struct Preferences {
     pub split_ratio: f64,
+    pub project_names: BTreeMap<String, String>,
     pub section_folds: BTreeMap<String, bool>,
     pub section_colors: BTreeMap<String, String>,
     pub auto_colors: BTreeMap<String, String>,
@@ -49,6 +50,9 @@ impl Preferences {
         if !(0.0..1.0).contains(&p.split_ratio) {
             p.split_ratio = 0.;
         }
+        p.project_names.retain(|id, name| {
+            !id.is_empty() && !name.trim().is_empty() && !name.contains(char::is_control)
+        });
         for colors in [&mut p.section_colors, &mut p.auto_colors] {
             colors.retain(|_, name| SWATCHES.iter().any(|v| v.0 == name));
         }
@@ -83,6 +87,17 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_names_survive_reload_and_ignore_invalid_entries() {
+        let prefs = Preferences::decode(
+            r#"{"ProjectNames":{"d:/work/demo":"中文项目","":"无项目","/blank":" ","/bad":"a\nb"}}"#,
+        );
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let loaded = Preferences::decode(&saved);
+        assert_eq!(loaded.project_names.len(), 1);
+        assert_eq!(loaded.project_names["d:/work/demo"], "中文项目");
+    }
+
     #[test]
     fn migrate() {
         let p = Preferences::decode(

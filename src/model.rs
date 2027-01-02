@@ -1,7 +1,7 @@
 use crate::{
     appearance::{blend, Palette as ThemeColors, SWATCHES},
     catalog::activity::{Activity, Status},
-    catalog::{Catalog, Project},
+    catalog::{path_key, Catalog, Project},
     preferences::Preferences,
     Chat, Entry, Panel, Swatch,
 };
@@ -32,6 +32,15 @@ pub enum Destination {
     Standalone,
 }
 
+impl Project {
+    pub fn display_name<'a>(&'a self, prefs: &'a Preferences) -> &'a str {
+        prefs
+            .project_names
+            .get(&path_key(&self.id))
+            .unwrap_or(&self.name)
+    }
+}
+
 impl Filter {
     fn accepts(&self, project: &Project) -> bool {
         match self {
@@ -41,7 +50,7 @@ impl Filter {
         }
     }
 
-    fn title<'a>(&self, projects: &'a [Project]) -> &'a str {
+    fn title<'a>(&self, projects: &'a [Project], prefs: &'a Preferences) -> &'a str {
         match self {
             Self::All => return "全部",
             Self::Section(id) => projects
@@ -51,7 +60,7 @@ impl Filter {
             Self::Project(id) => projects
                 .iter()
                 .find(|p| &p.id == id)
-                .map(|p| p.name.as_str()),
+                .map(|p| p.display_name(prefs)),
         }
         .filter(|s| !s.is_empty())
         .unwrap_or("会话")
@@ -311,7 +320,7 @@ impl State {
                 for p in group {
                     list.push(Entry {
                         key: p.id.as_str().into(),
-                        label: p.name.as_str().into(),
+                        label: p.display_name(&self.prefs).into(),
                         waiting: waiting.contains(p.id.as_str()),
                         ..base.clone()
                     });
@@ -322,7 +331,11 @@ impl State {
     }
     pub fn conversations(&self, ui: &Panel) {
         // The title follows the catalog, even when the project is folded away.
-        ui.set_filter_title(self.filter.title(&self.catalog.projects).into());
+        ui.set_filter_title(
+            self.filter
+                .title(&self.catalog.projects, &self.prefs)
+                .into(),
+        );
         ui.set_filtered(self.filter != Filter::All);
         ui.set_project_filter(matches!(self.filter, Filter::Project(_)));
         let keyword = ui.get_query().trim().to_lowercase();
@@ -331,19 +344,22 @@ impl State {
             .projects
             .iter()
             .filter(|p| self.filter.accepts(p))
-            .map(|p| (p.id.as_str(), p))
+            .map(|p| {
+                let name = p.display_name(&self.prefs);
+                let matches = keyword.is_empty()
+                    || name.to_lowercase().contains(&keyword)
+                    || (name != p.name && p.name.to_lowercase().contains(&keyword));
+                (p.id.as_str(), (p, name, matches))
+            })
             .collect();
         let mut visible = vec![];
         let mut previous = None;
         // Preserve the catalog's newest-first order under every filter.
         for c in &self.catalog.chats {
-            let Some(&p) = allowed.get(c.project_id.as_str()) else {
+            let Some(&(p, project_name, matches)) = allowed.get(c.project_id.as_str()) else {
                 continue;
             };
-            if !keyword.is_empty()
-                && !c.title.to_lowercase().contains(&keyword)
-                && !p.name.to_lowercase().contains(&keyword)
-            {
+            if !matches && !c.title.to_lowercase().contains(&keyword) {
                 continue;
             }
             let Some(utc) = DateTime::from_timestamp(c.updated_at, 0) else {
@@ -370,7 +386,7 @@ impl State {
                 running: self.activity.get(&c.id) == Some(&Status::Running),
                 waiting: self.activity.get(&c.id) == Some(&Status::Waiting),
                 title: c.title.replace(['\n', '\r'], " ").into(),
-                project: p.name.as_str().into(),
+                project: project_name.into(),
                 clock: time.format("%H:%M").to_string().into(),
                 day: day.into(),
                 marker: color(blend(
