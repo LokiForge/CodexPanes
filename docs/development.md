@@ -73,7 +73,17 @@ cat target/panes-check/check.txt
 
 [GitHub Actions](https://github.com/LokiForge/CodexPanes/actions/workflows/build.yml) 在推送到 `main`、提交拉取请求或手动触发时构建两个平台。成功后，`Windows-x64` 包含单个 EXE，`macOS-arm64` 包含单个 DMG。工作流上传 Artifacts，不会自动创建 [GitHub Release](https://github.com/LokiForge/CodexPanes/releases)。
 
-发布新版本时，核对 [Cargo.toml](../Cargo.toml)、[Cargo.lock](../Cargo.lock) 和 [macOS/Info.plist](../macOS/Info.plist) 的版本信息。Windows 下载链接依赖 Release 附件名 `CodexPanes.exe`。不要把构建产物提交到源码分支。
+功能改动验证并提交到本地 `main` 后，在干净的工作区用 PowerShell 7.4 及以上运行 [Release.ps1](../Release.ps1)。需要 Git 推送权限和 GitHub API 的 Contents 读写、Actions 读取权限。脚本依次使用 `GH_TOKEN`、`GITHUB_TOKEN` 或 Git 凭据管理器。更新说明支持多行 Markdown，会同时写入版本提交和公开发布页。
+
+```powershell
+$notes = '支持在分栏中重命名项目，保留原有目录和会话。'
+./Release.ps1 -Notes $notes -DryRun
+./Release.ps1 -Notes $notes
+```
+
+预览会同步分支并显示待发布的提交、版本和说明。正式运行时脚本按 GitHub 最新正式版递增修订号，更新 Cargo.toml、Cargo.lock 和 macOS/Info.plist，单独提交版本号并推送。脚本等候该提交的双平台构建成功，校验构建产物摘要并解包到 `dist/releases/<标签>/<运行编号>/`。它会推送标签、创建草稿，核对两个附件的 SHA-256 后才公开发布并检查最新版。不要把构建产物提交到源码分支。
+
+若推送、构建或上传中断，保留版本提交为 `main` 最新提交。构建失败可先在 Actions 重跑失败的任务，然后直接运行 `./Release.ps1` 续发。脚本沿用版本提交中的说明，跳过已核验的附件。若标签、草稿或附件冲突，先检查 GitHub 上的现有内容，不要强推或覆盖。当前提交已经发布时，重复运行会直接返回发布页。
 
 更新检测识别 `v主版本.次版本.修订号` 格式的正式发布。在本仓库发布正式 Release 后，工作流会按对应标签构建 Apple 芯片版，核对版本、架构和签名，再将 `CodexPanes-macOS-arm64.dmg` 附到同一 Release。已有同名文件会保留。手动安装和分栏内更新共用这个 DMG。若打包结构变化，需同步核对[更新器](../src/updates/installer/package.rs)的文件清单。
 
